@@ -1,0 +1,4 @@
+# id: unique id; name: must equal "name" in package.json.
+- insert:
+    - id: local-context-archive-dsh
+      name: local-context-archive-dsh

@@ -1,0 +1,10 @@
+{
+  "name": "context-archive-portable",
+  "version": "0.4.0",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "description": "Portable context archive CLI and MCP server for dsh-go, DSH, Codex, Claude Code and other agents.",
+  "bin": { "context-archive": "./bin/ca.mjs", "context-archive-mcp": "./bin/mcp.mjs" },
+  "engines": { "node": ">=20" }
+}

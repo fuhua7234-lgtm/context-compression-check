@@ -1,0 +1,11 @@
+{
+  "name": "local-context-archive-dsh",
+  "version": "0.3.0",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "main": "lib/index.js",
+  "description": "Headless context-archive plugin for DeepSeek Harness (desktop/web). No dsh-go UI.",
+  "engines": { "dsh": ">=0.2.1-rc.2 <0.3.0-0" },
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
+}

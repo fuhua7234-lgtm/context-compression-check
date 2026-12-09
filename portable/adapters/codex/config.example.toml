@@ -1,0 +1,32 @@
+# Merge these tables into config.toml. Replace /absolute/path/portable.
+# Use the host's absolute path in quotes so paths with spaces work.
+
+[[hooks.UserPromptSubmit]]
+[[hooks.UserPromptSubmit.hooks]]
+type = "command"
+command = 'node "/absolute/path/portable/adapters/codex/hook.mjs"'
+
+[[hooks.Stop]]
+[[hooks.Stop.hooks]]
+type = "command"
+command = 'node "/absolute/path/portable/adapters/codex/hook.mjs"'
+
+[[hooks.PreCompact]]
+[[hooks.PreCompact.hooks]]
+type = "command"
+command = 'node "/absolute/path/portable/adapters/codex/hook.mjs"'
+
+[[hooks.PostCompact]]
+[[hooks.PostCompact.hooks]]
+type = "command"
+command = 'node "/absolute/path/portable/adapters/codex/hook.mjs"'
+
+[[hooks.SessionStart]]
+matcher = "^compact$"
+[[hooks.SessionStart.hooks]]
+type = "command"
+command = 'node "/absolute/path/portable/adapters/codex/hook.mjs"'
+
+[mcp_servers.context_archive]
+command = "node"
+args = ["/absolute/path/portable/bin/mcp.mjs"]

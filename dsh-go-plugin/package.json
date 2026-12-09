@@ -1,0 +1,56 @@
+{
+  "name": "local-context-archive",
+  "version": "0.2.6",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "main": "lib/index.js",
+  "description": "Per-session automatic context archive for dsh-go: one folder per session, opt-in per session, journal before compression, topic profile after 5 compressions, filtered digest, drift detection, and a session-info toggle.",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "dsh": ">=0.2.1-rc.2 <0.3.0-0"
+  },
+  "dshGo": {
+    "v": 1,
+    "title": {
+      "zh": "上下文存档",
+      "en": "Context Archive"
+    },
+    "icon": "archive",
+    "contributes": {
+      "panels": [
+        {
+          "id": "archive",
+          "title": {
+            "zh": "上下文存档",
+            "en": "Context Archive"
+          },
+          "icon": "archive",
+          "placement": [
+            "session.tab",
+            "features"
+          ]
+        }
+      ],
+      "session.actions": [
+        {
+          "id": "archive-strip",
+          "label": {
+            "zh": "存档开关（本会话）",
+            "en": "Chat archive"
+          },
+          "icon": "archive"
+        }
+      ],
+      "turn.note": [
+        {
+          "id": "archive-note"
+        }
+      ]
+    }
+  }
+}

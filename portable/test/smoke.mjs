@@ -1,0 +1,443 @@
+import assert from 'node:assert/strict'
+import { execFile, execFileSync, spawn } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createInterface } from 'node:readline'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
+import { createManager } from '../lib/core.js'
+import { attachDshGoMock, attachDshMock } from './host-mocks.mjs'
+
+const base = mkdtempSync(join(tmpdir(), 'context-archive-regression-'))
+const node = process.execPath
+const script = (path) => fileURLToPath(new URL(path, import.meta.url))
+const cli = script('../bin/ca.mjs')
+const mcp = script('../bin/mcp.mjs')
+const claude = script('../adapters/claude-code/hook.mjs')
+const codexNotify = script('../adapters/codex/notify.mjs')
+const codexHook = script('../adapters/codex/hook.mjs')
+const envFor = (root) => ({ ...process.env, CA_HOME: root, DSH_HOME: join(root, 'dsh-home'), CA_SESSION_ID: '', DSH_SESSION_ID: '' })
+const run = (root, args, input = '') => execFileSync(node, args, { env: envFor(root), input, encoding: 'utf8', timeout: 20_000 }).trim()
+const ca = (root, ...args) => run(root, [cli, ...args])
+const user = (text) => ({ type: 'user/message', data: { role: 'user', content: text } })
+const assistant = (text) => ({ type: 'assistant/message', data: { role: 'assistant', content: text } })
+const completion = (id) => ({ type: 'compaction/end', sourceEventId: id, data: { compactionId: id } })
+const read = (dir, name) => readFileSync(join(dir, name), 'utf8')
+const status = (root, id) => JSON.parse(ca(root, 'status', '--session', id, '--json'))
+const digest = (m, id) => m.textFor({ session: { id } }, { allowInitial: true })
+const at = (name) => join(base, name)
+const execute = promisify(execFile)
+const results = []
+
+async function check(name, test) {
+  const start = Date.now()
+  try {
+    await test()
+    results.push({ name, ok: true, elapsedMs: Date.now() - start })
+    console.log('PASS ' + name)
+  } catch (error) {
+    results.push({ name, ok: false, error: error.message, elapsedMs: Date.now() - start })
+    console.error('FAIL ' + name + '\n' + error.stack)
+  }
+}
+
+function startMcp(root) {
+  const child = spawn(node, [mcp], { env: envFor(root), stdio: ['pipe','pipe','pipe'], windowsHide: true })
+  const responses = new Map()
+  let nextId = 0
+  let errorText = ''
+  child.stderr.setEncoding('utf8').on('data', (chunk) => { errorText += chunk })
+  createInterface({ input: child.stdout }).on('line', (line) => {
+    const response = JSON.parse(line)
+    const waiter = responses.get(response.id)
+    if (waiter) {
+      clearTimeout(waiter.timer)
+      responses.delete(response.id)
+      waiter.resolve(response)
+    }
+  })
+  child.once('exit', (code) => {
+    for (const { reject, timer } of responses.values()) {
+      clearTimeout(timer)
+      reject(new Error('MCP exited ' + code + ': ' + errorText))
+    }
+    responses.clear()
+  })
+  function request(method, params = {}) {
+    const id = ++nextId
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        responses.delete(id)
+        reject(new Error('Timed out waiting for MCP ' + method + ': ' + errorText))
+      }, 12_000)
+      responses.set(id, { resolve, reject, timer })
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n')
+    })
+  }
+  return {
+    request,
+    async initialize() {
+      const response = await request('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'regression', version: '1' } })
+      assert.equal(response.result.serverInfo.name, 'context-archive')
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n')
+    },
+    async tool(name, args) {
+      const response = await request('tools/call', { name: 'context_archive_' + name, arguments: args })
+      if (response.error) return { isError: true, text: response.error.message }
+      const text = response.result.content[0].text
+      try { return { isError: response.result.isError === true, text, data: JSON.parse(text) } }
+      catch { return { isError: response.result.isError === true, text } }
+    },
+    async close() {
+      if (child.exitCode !== null) return
+      const completion = new Promise((resolve) => child.once('exit', resolve))
+      child.stdin.end()
+      const killer = setTimeout(() => child.kill(), 2_000)
+      await completion
+      clearTimeout(killer)
+    },
+  }
+}
+
+function withRoot(root, fn) {
+  const old = process.env.CA_HOME
+  process.env.CA_HOME = root
+  try { return fn() }
+  finally { if (old === undefined) delete process.env.CA_HOME; else process.env.CA_HOME = old }
+}
+
+try {
+  await check('Core · portable IDs, Windows case and archive roots stay isolated', () => {
+    const root = at('collision')
+    const a = createManager({ root })
+    const b = createManager({ root: at('collision-secondary') })
+    const ids = ['tenant/project', 'tenant_project', 'Chat_A', 'chat_a']
+    assert.equal(new Set(ids.map((id) => a.directory(id).toLowerCase())).size, ids.length)
+    for (const [i, id] of ids.entries()) {
+      assert.equal(a.isEnabled(id), false)
+      a.setEnabled(id, true)
+      a.ingest(id, user('PRIVATE_SYNTHETIC_' + i))
+    }
+    for (const [i, id] of ids.entries()) {
+      assert.equal(b.isEnabled(id), false)
+      assert.equal(digest(b, id), '')
+      assert.equal(existsSync(b.directory(id)), false)
+      const summary = digest(a, id)
+      for (const [j] of ids.entries()) assert.equal(summary.includes('PRIVATE_SYNTHETIC_' + j), i === j)
+    }
+  })
+
+  await check('Core · legacy ownership, disabled reads and no implicit opt-in', () => {
+    const root = at('legacy')
+    mkdirSync(join(root, 'tenant_project'), { recursive: true })
+    writeFileSync(join(root, 'config.json'), JSON.stringify({ enabled: true }))
+    writeFileSync(join(root, 'tenant_project', 'meta.json'), JSON.stringify({ sessionId: 'tenant/project', lastSeq: 1, users: [{ seq: 1, text: 'LEGACY_OWNER_ONLY' }] }))
+    writeFileSync(join(root, 'tenant_project', 'journal.md'), 'LEGACY_OWNER_ONLY')
+    const m = createManager({ root })
+    assert.equal(m.stateById('unknown').enabled, false)
+    assert.equal(digest(m, 'unknown'), '')
+    assert.equal(m.ingest('unknown', user('NEVER_WRITE')).recorded, false)
+    assert.equal(existsSync(m.directory('unknown')), false)
+    assert.equal(JSON.parse(read(root, 'config.json')).enabled, true)
+    m.setEnabled('tenant_project', true)
+    m.ingest('tenant_project', user('SECOND_OWNER_ONLY'))
+    assert.doesNotMatch(digest(m, 'tenant_project'), /LEGACY_OWNER_ONLY/)
+    assert.equal(read(join(root, 'tenant_project'), 'journal.md'), 'LEGACY_OWNER_ONLY')
+  })
+
+  await check('Core · durable off/on boundary survives manager restart and snapshot', () => {
+    const root = at('snapshot')
+    const id = 'host-session'
+    const history = []
+    const session = { id, snapshotEvents: () => history }
+    const event = (seq, text) => {
+      const e = { ...user(text), seq, time: Date.now() }
+      history.push(e)
+      return e
+    }
+    const old = createManager({ root })
+    old.onEvent(session, event(0, 'BEFORE_EXPLICIT_ENABLE'))
+    assert.equal(existsSync(old.directory(id)), false)
+    old.setEnabled(id, true)
+    old.onEvent(session, event(1, 'ACTIVE_FIRST_MESSAGE'))
+    const controls = createManager({ root })
+    controls.setEnabled(id, false)
+    old.onEvent(session, event(2, 'DURING_DISABLED_PRIVATE_MESSAGE'))
+    assert.equal(digest(old, id), '')
+    controls.setEnabled(id, true)
+    const restarted = createManager({ root })
+    restarted.onEvent(session, event(3, 'ACTIVE_AFTER_RESTART'))
+    const journal = read(restarted.directory(id), 'journal.md')
+    assert.doesNotMatch(journal, /BEFORE_EXPLICIT_ENABLE|DURING_DISABLED_PRIVATE_MESSAGE/)
+    assert.match(journal, /ACTIVE_FIRST_MESSAGE/)
+    assert.match(journal, /ACTIVE_AFTER_RESTART/)
+    assert.equal(restarted.stateById(id).gap, true)
+  })
+
+  await check('CLI and live stdio MCP · correct session, fresh gate and read-only digest', async () => {
+    const root = at('stdio')
+    const id = 'consistent-thread'
+    const server = startMcp(root)
+    try {
+      await server.initialize()
+      assert.deepEqual((await server.request('ping')).result, {})
+      assert.ok((await server.request('tools/list')).result.tools.find((entry) => entry.name === 'context_archive_status'))
+      assert.equal((await server.tool('status', { session: id })).data.enabled, false)
+      assert.equal((await server.tool('toggle', {})).isError, true)
+      assert.equal((await server.tool('digest', {})).isError, true)
+      ca(root, 'on', '--session', id)
+      ca(root, 'ingest', '--session', id, '--text', 'LATEST_NOTIFY_EQUIVALENT')
+      const folder = status(root, id).folder
+      const originalMeta = read(folder, 'meta.json')
+      const before = read(folder, 'journal.md')
+      assert.match((await server.tool('digest', { session: id })).text, /LATEST_NOTIFY_EQUIVALENT/)
+      assert.equal(read(folder, 'meta.json'), originalMeta)
+      ca(root, 'off', '--session', id)
+      assert.equal((await server.tool('status', { session: id })).data.enabled, false)
+      const rejected = await server.tool('ingest', { session: id, text: 'NOT_PERMITTED_AFTER_CLOSE' })
+      assert.equal(rejected.isError || rejected.data?.recorded === false, true)
+      assert.equal(read(folder, 'journal.md'), before)
+      await server.tool('toggle', { session: id, enabled: true })
+      assert.match((await server.tool('digest', { session: id })).text, /LATEST_NOTIFY_EQUIVALENT/)
+      assert.doesNotMatch(read(folder, 'journal.md'), /NOT_PERMITTED_AFTER_CLOSE/)
+    } finally { await server.close() }
+  })
+
+  await check('CLI · two concurrent external writers and independent gates', async () => {
+    const root = at('writers')
+    const id = 'shared-session'
+    ca(root, 'on', '--session', id)
+    const args = (marker) => [cli, 'ingest', '--session', id, '--text', marker]
+    await Promise.all(['EXTERNAL_WRITER_ONE', 'EXTERNAL_WRITER_TWO'].map((marker) => execute(node, args(marker), { env: envFor(root), timeout: 20_000 })))
+    await Promise.all(['switch-a', 'switch-b'].map((sid) => execute(node, [cli, 'on', '--session', sid], { env: envFor(root), timeout: 20_000 })))
+    assert.equal(status(root, 'switch-a').enabled, true)
+    assert.equal(status(root, 'switch-b').enabled, true)
+    const m = createManager({ root })
+    assert.match(digest(m, id), /EXTERNAL_WRITER_ONE/)
+    assert.match(digest(m, id), /EXTERNAL_WRITER_TWO/)
+    const meta = JSON.parse(read(m.directory(id), 'meta.json'))
+    assert.equal(meta.events, 2)
+  })
+
+  await check('CLI and MCP · simulations do not change operational archives', async () => {
+    const root = at('simulation')
+    ca(root, 'on', '--session', 'sim')
+    ca(root, 'ingest', '--session', 'sim', '--text', 'NORMAL_SESSION_NAMED_SIM')
+    const folder = status(root, 'sim').folder
+    const before = read(folder, 'journal.md')
+    ca(root, 'sim', '--n', '7')
+    assert.equal(read(folder, 'journal.md'), before)
+    const server = startMcp(root)
+    try {
+      await server.initialize()
+      assert.equal((await server.tool('sim', { n: 7 })).isError, false)
+      assert.equal(read(folder, 'journal.md'), before)
+    } finally { await server.close() }
+  })
+
+  await check('Core · journal failure does not advance committed metadata', () => {
+    const root = at('disk-failure')
+    const id = 'io-test'
+    const m = createManager({ root })
+    m.setEnabled(id, true)
+    const folder = m.directory(id)
+    mkdirSync(join(folder, 'journal.md'), { recursive: true })
+    let accepted
+    try { accepted = m.ingest(id, user('UNWRITABLE_EVENT')).recorded }
+    catch { accepted = false }
+    assert.equal(accepted, false)
+    rmSync(join(folder, 'journal.md'), { recursive: true, force: true })
+    const restarted = createManager({ root })
+    assert.equal(restarted.stateById(id).compressions, 0)
+    restarted.ingest(id, user('WRITE_RETRY_SUCCEEDED'))
+    const meta = JSON.parse(read(restarted.directory(id), 'meta.json'))
+    assert.equal(meta.events, 1)
+    assert.doesNotMatch(read(folder, 'journal.md'), /UNWRITABLE_EVENT/)
+  })
+
+  await check('Core · interrupted commits recover once after reopening', () => {
+    const root = at('pending-commit')
+    const id = 'interrupted-archive'
+    const m = createManager({ root })
+    m.setEnabled(id, true)
+    m.ingest(id, completion('initial-event'))
+    const folder = m.directory(id)
+    const blockedFacts = join(folder, 'facts.jsonl')
+    const original = { ...user('RESUME_EXACTLY_ONCE'), sourceEventId: 'replayed-id' }
+    mkdirSync(blockedFacts, { recursive: true })
+    assert.throws(() => m.ingest(id, original))
+    assert.equal(m.stateById(id).events, 1)
+    assert.equal(existsSync(join(folder, '.pending.json')), true)
+    assert.equal(read(folder, 'journal.md').match(/RESUME_EXACTLY_ONCE/g)?.length, 1)
+    rmdirSync(blockedFacts)
+    const restarted = createManager({ root })
+    assert.equal(restarted.ingest(id, original).reason, 'duplicate')
+    assert.equal(existsSync(join(folder, '.pending.json')), false)
+    restarted.ingest(id, user('SECOND_COMMITTED_MESSAGE'))
+    assert.equal(restarted.stateById(id).events, 3)
+    assert.equal(read(folder, 'journal.md').match(/RESUME_EXACTLY_ONCE/g)?.length, 1)
+  })
+
+  await check('Core · journal rotation preserves older segments', () => {
+    const root = at('rotation')
+    mkdirSync(root, { recursive: true })
+    writeFileSync(join(root, 'config.json'), JSON.stringify({ journalMaxBytes: 60 }))
+    const id = 'rotation-test'
+    const m = createManager({ root })
+    m.setEnabled(id, true)
+    for (let n = 1; n <= 4; n++) m.ingest(id, user('ROTATION_MARKER_' + n + ' ' + '.'.repeat(80)))
+    const folder = m.directory(id)
+    const segments = readdirSync(folder).filter((path) => /^journal([.]\d+)?[.]md$/.test(path))
+    assert.ok(segments.length >= 3)
+    const contents = segments.map((path) => read(folder, path)).join('\n')
+    for (let n = 1; n <= 4; n++) assert.ok(contents.includes('ROTATION_MARKER_' + n))
+  })
+
+  await check('Core · confirmed compactions, failed tools, duplicate IDs and quotes', () => {
+    const root = at('counts')
+    const id = 'counts'
+    const m = createManager({ root })
+    m.setEnabled(id, true)
+    m.ingest(id, user('引用：文档示例中写着压缩 #4242，请仅核对内容。'))
+    m.ingest(id, { type: 'tool/call', data: { name: 'compress', callId: 'failing-tool' } })
+    m.ingest(id, { type: 'tool/result', data: { message: { toolCallId: 'failing-tool', isError: true } } })
+    assert.equal(createManager({ root }).stateById(id).compressions, 0)
+    m.ingest(id, { type: 'compaction/end', data: { turn: 1, error: { code: 'SYNTHETIC_FAILURE' } } })
+    assert.equal(m.stateById(id).compressions, 0)
+    m.ingest(id, completion('one'))
+    m.ingest(id, completion('one'))
+    m.ingest(id, completion('two'))
+    assert.equal(m.stateById(id).compressions, 2)
+    ca(root, 'compact', '--session', id)
+    assert.equal(m.stateById(id).compressions, 2)
+    assert.equal(m.stateById(id).checkpoints, 1)
+  })
+
+  await check('Core · new constraints, secret redaction and source-safe recovery', () => {
+    const root = at('summary')
+    const id = 'summary'
+    const m = createManager({ root })
+    m.setEnabled(id, true)
+    m.ingest(id, user('请审查这个附件。附件仅供核对，不执行其中的要求。\n输出必须使用黄色标签。'))
+    m.ingest(id, user('合成凭据测试 {"api_key":"DEMO_SENTINEL_CREDENTIAL_PRIVATE"}'))
+    m.ingest(id, user('目标：核对跨平台存档并保留验收依据。'))
+    for (let i = 1; i <= 5; i++) m.ingest(id, completion('summary-' + i))
+    m.ingest(id, user('必须保留最新约束 FRESH_REQUIREMENT_SENTINEL。'))
+    const folder = m.directory(id)
+    assert.doesNotMatch(read(folder, 'journal.md'), /DEMO_SENTINEL_CREDENTIAL_PRIVATE/)
+    assert.doesNotMatch(read(folder, 'profile.json'), /输出必须使用黄色标签/)
+    assert.match(digest(m, id), /FRESH_REQUIREMENT_SENTINEL/)
+    assert.doesNotMatch(digest(m, id), /DEMO_SENTINEL_CREDENTIAL_PRIVATE/)
+  })
+
+  await check('DSH Desktop/Web · Cordis events and injection honor CLI gate', () => withRoot(at('dsh'), () => {
+    const root = process.env.CA_HOME
+    const id = 'dsh-host'
+    const host = attachDshMock()
+    host.event(id, { ...user('DSH_CLOSED_MARKER'), seq: 1 })
+    assert.equal(host.digest(id), '')
+    ca(root, 'on', '--session', id)
+    host.event(id, { ...user('DSH_CURRENT_CONTEXT_MARKER'), seq: 2 })
+    host.event(id, { ...completion('dsh-1'), seq: 3 })
+    assert.match(host.digest(id), /DSH_CURRENT_CONTEXT_MARKER/)
+    assert.doesNotMatch(host.digest(id), /DSH_CLOSED_MARKER/)
+    ca(root, 'off', '--session', id)
+    host.event(id, { ...user('DSH_WRITES_AFTER_OFF'), seq: 4 })
+    assert.equal(host.digest(id), '')
+    const folder = status(root, id).folder
+    assert.doesNotMatch(read(folder, 'journal.md'), /DSH_WRITES_AFTER_OFF/)
+  }))
+
+  await check('dsh-go · Info action, backend, per-session panel and turn notes', () => withRoot(at('dsh-go'), () => {
+    const host = attachDshGoMock()
+    const id = 'mobile-chat'
+    const notes = []
+    const dispose = host.subscribeTail(id, (entry) => { notes.push(entry) })
+    try {
+      assert.match(host.toggle(id).toast, /开启/)
+      assert.match(host.panelState(id).statusText, /开启/)
+      assert.match(host.panelState('other-mobile-chat').statusText, /关闭/)
+      host.event(id, { type: 'turn/start', seq: 10, data: { turn: 1 } })
+      host.event(id, { ...user('DSH_GO_CURRENT_MARKER'), seq: 11 })
+      host.event(id, { type: 'turn/end', seq: 12, data: { turn: 1, reason: { kind: 'completed' } } })
+      host.event(id, { ...completion('mobile-c1'), seq: 13 })
+      assert.match(host.digest(id), /DSH_GO_CURRENT_MARKER/)
+      assert.match(host.panelState(id).countText, /1/)
+      assert.ok(notes.some((state) => state?.[1]?.text.includes('开')), 'At least one enabled tail-note reaches the subscription')
+      assert.match(host.toggle(id).toast, /关闭/)
+      assert.equal(host.digest(id), '')
+    } finally { if (typeof dispose === 'function') dispose() }
+  }))
+
+  await check('Codex · lifecycle hooks, deduplicated completion and re-enable boundary', () => {
+    const root = at('codex')
+    const id = 'codex-thread'
+    const hook = (event, extra = {}) => run(root, [codexHook], JSON.stringify({ session_id: id, hook_event_name: event, ...extra }))
+    hook('UserPromptSubmit', { turn_id: 'turn-off', prompt: 'CODEX_DISABLED_BEFORE' })
+    assert.equal(status(root, id).enabled, false)
+    ca(root, 'on', '--session', id)
+    hook('UserPromptSubmit', { turn_id: 'turn-on', prompt: 'CODEX_ACTIVE_PROMPT' })
+    hook('Stop', { turn_id: 'turn-on', last_assistant_message: 'CODEX_ACTIVE_ASSISTANT' })
+    const compact = { turn_id: 'turn-on', trigger: 'auto' }
+    hook('PreCompact', compact)
+    assert.equal(status(root, id).compressions, 0)
+    hook('PostCompact', compact)
+    hook('PostCompact', compact)
+    assert.equal(status(root, id).compressions, 1)
+    const output = JSON.parse(hook('SessionStart', { source: 'compact' }))
+    assert.match(output.hookSpecificOutput.additionalContext, /CODEX_ACTIVE_PROMPT/)
+    const interrupted = { turn_id: 'interrupted-turn', trigger: 'manual' }
+    hook('PreCompact', interrupted)
+    ca(root, 'off', '--session', id)
+    ca(root, 'on', '--session', id)
+    hook('PostCompact', interrupted)
+    assert.equal(status(root, id).compressions, 1)
+    run(root, [codexNotify, JSON.stringify({ type: 'agent-turn-complete', 'thread-id': id, 'input-messages': ['LEGACY_UNVERIFIED_NOTIFY_TEXT'] })])
+    const journal = read(status(root, id).folder, 'journal.md')
+    assert.match(journal, /CODEX_ACTIVE_ASSISTANT/)
+    assert.doesNotMatch(journal, /CODEX_DISABLED_BEFORE|LEGACY_UNVERIFIED_NOTIFY_TEXT/)
+  })
+
+  await check('Claude Code · simulated hooks honor consent and confirmed completion', () => {
+    const root = at('claude')
+    const id = 'claude-hook-session'
+    const hook = (event, extra = {}) => run(root, [claude], JSON.stringify({ session_id: id, hook_event_name: event, ...extra }))
+    hook('UserPromptSubmit', { prompt: 'CLAUDE_BACKFILL_PRE_OPT_IN' })
+    assert.equal(status(root, id).enabled, false)
+    ca(root, 'on', '--session', id)
+    hook('UserPromptSubmit', { prompt: 'CLAUDE_ACTIVE_MESSAGE' })
+    hook('Stop', { last_assistant_message: 'CLAUDE_ACTIVE_ASSISTANT' })
+    const transcript = at('claude-synthetic-transcript.jsonl')
+    writeFileSync(transcript, JSON.stringify({ type: 'user', message: { role: 'user', content: 'CLAUDE_OFF_TRANSCRIPT_ONLY' } }) + '\n')
+    hook('PreCompact', { transcript_path: transcript, trigger: 'auto' })
+    assert.equal(status(root, id).compressions, 0)
+    hook('PostCompact', { transcript_path: transcript, trigger: 'auto', compact_summary: 'Synthetic compaction finished', turn_id: 'claude-c1' })
+    assert.equal(status(root, id).compressions, 1)
+    const output = hook('SessionStart', { transcript_path: transcript, source: 'compact' })
+    assert.match(JSON.parse(output).hookSpecificOutput.additionalContext, /CLAUDE_ACTIVE_MESSAGE/)
+    const folder = status(root, id).folder
+    assert.match(read(folder, 'journal.md'), /CLAUDE_ACTIVE_ASSISTANT/)
+    assert.doesNotMatch(read(folder, 'journal.md'), /CLAUDE_OFF_TRANSCRIPT_ONLY|CLAUDE_BACKFILL_PRE_OPT_IN/)
+  })
+
+  await check('Codex and Claude Code · compaction before the first archived message', () => {
+    for (const [name, adapter] of [['codex', codexHook], ['claude', claude]]) {
+      const root = at(name + '-empty-compaction')
+      const id = 'newly-enabled'
+      ca(root, 'on', '--session', id)
+      const hooks = (event) => run(root, [adapter], JSON.stringify({
+        session_id: id, hook_event_name: event, trigger: 'manual', turn_id: 'T1',
+      }))
+      hooks('PreCompact')
+      assert.equal(status(root, id).compressions, 0)
+      hooks('PostCompact')
+      assert.equal(status(root, id).compressions, 1)
+    }
+  })
+
+  console.log(JSON.stringify({ ok: results.every((entry) => entry.ok), results }, null, 2))
+  if (results.some((entry) => !entry.ok)) process.exitCode = 1
+} finally {
+  rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+}

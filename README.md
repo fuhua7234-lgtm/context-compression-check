@@ -20,6 +20,8 @@
 
 ## 安装与使用
 
+如果你想让 Codex 或 Claude Code 帮你安装，可以直接复制 [AI 安装提示词](INSTALL.md#复制给-ai-的安装提示词)。
+
 将拿到的版本 ZIP 解压，保留完整目录。公开发行版可在 [GitHub Releases](https://github.com/fuhua7234-lgtm/context-compression-check/releases) 查看。核对版本后再使用下方命令。
 
 ### 只使用 Skill 检查对话

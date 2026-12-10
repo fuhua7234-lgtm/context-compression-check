@@ -4,6 +4,7 @@ import { createManager } from '../lib/core.js'
 import { readEvidence, searchEvidence } from '../lib/evidence.js'
 import { applyTopicWrite, changeEntry, messageEvent, messageRoles, requireSession, simulation, usingCurrentEvidence } from './operations.mjs'
 
+const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
 const argv = process.argv.slice(2)
 const cmd = argv.shift() || 'help'
 const explicitSessionCommands = new Set([
@@ -52,7 +53,7 @@ function readEvents() {
 }
 
 const HELP = [
-  'context-archive 0.6.0 — 本地会话存档',
+  'context-archive ' + version + ' — 本地会话存档',
   '  ca status  --session ID [--json]',
   '  ca digest  --session ID',
   '  ca rules  --session ID [--json]',
@@ -93,7 +94,7 @@ async function main() {
     return print(report)
   }
 
-  if (cmd === '--version') return print('0.6.0')
+  if (cmd === '--version') return print(version)
 
   const m = createManager()
   if (cmd === 'sessions') return print(m.listSessions().join('\n'))

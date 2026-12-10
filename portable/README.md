@@ -20,3 +20,50 @@ MCP 使用 stdio，服务入口为 `node bin/mcp.mjs`。归档根依次采用 `C
 - [DSH Desktop / Web](adapters/dsh/README.md)
 - [dsh-go](adapters/dsh-go/README.md)
 - [通用客户端与 CLI 事件](adapters/generic/PROTOCOL.md)
+
+## 主题偏移
+
+自动画像的默认起点是同一个已开启会话的第五次宿主确认压缩。手工 `compact` 检查点、消息和其他会话不会增加这项计数。
+
+已开启的会话自动记录当前主题。第一条达到检测条件且与主主题相关度较低的消息会暂停自动写入。待确认期间本地归档只保存请求元数据，原文留在当前对话。选择写入才保存原文，选择跳过则放弃该条归档。默认连续两条符合条件的消息获准写入后，才会提示是否切换主主题。单条写入确认只适用于该消息。
+
+单条归档的请求编号可从 `status --session ID --json` 的 `topicWritePending.id` 取得。用户明确选择后，使用当前会话 ID 和这个请求编号，写入时传回该消息原文。
+
+```sh
+node bin/ca.mjs topic-write --session ID --request REQUEST_ID --action write --text "已获准写入的消息原文"
+node bin/ca.mjs topic-write --session ID --request REQUEST_ID --action skip
+```
+
+对应 MCP 工具 `context_archive_topic_write` 接收 `session`、`request`、`action`。选择 `write` 时还需提供 `text`，选择 `skip` 时省略正文。
+
+用户另行明确选择切换或保留主主题后，使用以下命令之一。替换 `ID` 为实际会话 ID。
+
+```sh
+node bin/ca.mjs drift --session ID --action update
+node bin/ca.mjs drift --session ID --action keep
+```
+
+MCP 使用 `context_archive_drift`，参数为 `session` 和 `action`，动作取 `update` 或 `keep`。可先用 `status --session ID --json` 检查 `pending`。处理偏移要求会话已启用且状态待确认。
+
+`update` 将候选主题设为本会话主主题，并刷新同一目录中的 `profile.json`、`memory.md` 和 `meta.json`。以后压缩继续围绕当前主主题刷新。`keep` 保留原主主题。两种选择都保留历史消息和会话规则。
+
+## 手动文件规则和笔记
+
+由用户发起新增、修改或删除。规则和笔记的命令第一次调用只生成预览。助手展示准确会话、目标条目、变更前后及影响范围，等待用户单独明确确认。确认后用原参数与预览提供的票据重新调用。日志和内部状态用于查阅与恢复，已有归档保持原处。
+
+```sh
+node bin/ca.mjs notes --session ID --json
+node bin/ca.mjs note-set --session ID --id follow-up --text "跟进导出验证"
+node bin/ca.mjs note-set --session ID --id follow-up --text "跟进导出验证" --confirm TICKET
+```
+
+`rule-set`、`rule-remove` 和 `note-remove` 也通过同一流程提交。删除预览列出将移除的条目。MCP 使用 `confirmation` 参数传入票据。对应工具为 `context_archive_rules`、`context_archive_rule_set`、`context_archive_rule_remove`、`context_archive_notes`、`context_archive_note_set` 和 `context_archive_note_remove`，均需明确提供 `session`。
+
+## 查找与规则
+
+- `search --session ID --query TEXT` 可配 `--mode exact`、`--role user|assistant|tool`、`--order earliest|latest|relevance`、`--before-seq`、`--after-seq` 和 `--limit`。先看命中的消息编号、角色和出处，再定位正文。首条或末条可以省略查询词，值本身以短横线开头时可用等号写法。
+- `read --session ID --seq N` 支持 `--offset` 和 `--limit`。结果会区分脱敏后的已归档正文和旧版事实摘录。搜索只覆盖适配器收到并成功归档的文字。图片等内容以宿主原始记录为准。
+- `rules --session ID [--json]` 列出当前规则。同一个规则 ID 用于更新已有规则。规则只在已开启的会话注入，内容放在摘要之前。
+- 查询正文可使用 MCP `context_archive_search` 和 `context_archive_read`，均需明确提供 `session`。搜索序号范围使用 `before_seq` 和 `after_seq`。
+
+归档增加按事件提交的 `records.jsonl` 供查原话，以及 `rules.json` 和 `notes.json` 供查看已保存的规则和笔记。升级前的同一版本布局仍可查保留下来的事实摘录，归档日志继续保留。同一会话 ID 的写入和搜索使用同一归档根。

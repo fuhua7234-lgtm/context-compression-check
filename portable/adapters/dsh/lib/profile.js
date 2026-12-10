@@ -1,7 +1,7 @@
 // 主题、历史摘录与摘要。档案提供取证线索，授权来自当前对话。
 import {
   cleanText, clip, contextExcerpt, entities, firstSentence, isBoilerplate,
-  normalizeFact, quoteExcerpt, redact, relevance, sentences, similarity, terms,
+  normalizeFact, quoteExcerpt, redact, sentences, similarity, terms,
 } from './text.js'
 
 const MAX_KEYWORDS = 12
@@ -101,10 +101,17 @@ function collectReferences(facts, section) {
   return mergeReferences([], hits.map((hit) => hit.reference), section.count)
 }
 
-export function buildProfile({ facts = [], prev = null, compressions = 0, firstGoal = '', now = Date.now(), focusRecent = false }) {
-  const base = prev?.v === 1 ? prev : emptyProfile()
-  const available = availableFacts(facts).filter((f) => f.role === 'user' || f.role === 'assistant')
-  const usable = focusRecent ? available.slice(-120) : available
+export function buildProfile({
+  facts = [], prev = null, compressions = 0, firstGoal = '', now = Date.now(), focusRecent = false,
+  primaryTopicStartSeq = null, primaryTopicGoal = '', resetTopic = false,
+}) {
+  const previous = prev?.v === 1 ? prev : emptyProfile()
+  const scoped = Number.isSafeInteger(primaryTopicStartSeq)
+  const sameTopic = !resetTopic && (!scoped || previous.primaryTopicStartSeq === primaryTopicStartSeq)
+  const base = sameTopic ? previous : emptyProfile()
+  const available = availableFacts(facts).filter((f) =>
+    (f.role === 'user' || f.role === 'assistant') && (!scoped || f.seq >= primaryTopicStartSeq))
+  const usable = focusRecent && !scoped ? available.slice(-120) : available
   const maxSeq = usable.reduce((max, f) => Math.max(max, f.seq || 0), 1)
   const weights = new Map()
   for (const fact of usable) {
@@ -124,9 +131,10 @@ export function buildProfile({ facts = [], prev = null, compressions = 0, firstG
 
   const firstUser = usable.find((fact) => fact.role === 'user')
   const lastUser = usable.findLast((fact) => fact.role === 'user')
-  const candidate = focusRecent
-    ? firstSentence(lastUser?.text || '')
-    : base.topic || firstSentence(firstUser?.text || contextExcerpt(firstGoal))
+  const candidate = scoped
+    ? firstSentence(contextExcerpt(primaryTopicGoal)) || base.topic || firstSentence(firstUser?.text || '')
+    : focusRecent ? firstSentence(lastUser?.text || '')
+      : base.topic || firstSentence(firstUser?.text || contextExcerpt(firstGoal))
   const topic = clip(redact(cleanText(candidate || keywords.slice(0, 4).map((k) => k.term).join(' / '))), 90)
   const topicHistory = [...(base.topicHistory || [])]
   if (topic && topic !== base.topic) topicHistory.push(topic)
@@ -135,7 +143,9 @@ export function buildProfile({ facts = [], prev = null, compressions = 0, firstG
   references.entities = mergeReferences(storedReferences(base, 'entities'), entityRefs, 10)
   return {
     v: 1,
-    version: (Number(base.version) || 0) + 1,
+    version: (Number(previous.version) || 0) + 1,
+    primaryTopicStartSeq,
+    primaryTopicGoal,
     updatedAt: now,
     compressions: Number(compressions) || 0,
     topic,
@@ -165,7 +175,7 @@ export function buildMemory(profile, facts, { maxChars = 3000, folder = '', now 
     if ([...lines, line].join('\n').length <= limit) lines.push(line)
   }
   if (folder) header('归档目录 ' + quoteExcerpt(folder, 230))
-  if (profile?.topic) header('历史主题 v' + (Number(profile.version) || 0) + ' ' + quoteExcerpt(profile.topic, 100))
+  if (profile?.topic) header('本会话主主题 v' + (Number(profile.version) || 0) + ' ' + quoteExcerpt(profile.topic, 100))
   const add = (title, entries) => {
     let headed = false
     for (const reference of entries) {
@@ -185,13 +195,23 @@ export function buildMemory(profile, facts, { maxChars = 3000, folder = '', now 
 }
 
 export function driftOf(profile, text, threshold = 0.18) {
-  const excerpt = contextExcerpt(text)
-  const result = relevance(profile?.keywords || [], excerpt)
-  if (result.score === 0 && result.novelty === 0) return null
-  const known = new Set((profile?.keywords || []).map((k) => k.term))
-  const newTerms = terms(excerpt, 40).map((term) => term.term).filter((term) => !known.has(term)).slice(0, 6)
-  const low = result.score < threshold || result.novelty > 0.82
-  return { ...result, low, newTerms }
+  const keywords = profile?.keywords || []
+  const message = terms(contextExcerpt(text), 60)
+  if (!keywords.length || !message.length) return null
+  const messageWords = new Set(message.map((keyword) => keyword.term))
+  const known = new Set(keywords.map((keyword) => keyword.term))
+  const matchedProfile = keywords.filter((keyword) => messageWords.has(keyword.term))
+  const matchedMessage = message.filter((keyword) => known.has(keyword.term))
+  const weight = (list) => list.reduce((total, keyword) => total + keyword.weight, 0)
+  // Measure each fraction in its own weight scale. The profile grows with
+  // repeated messages, while each new message has only local term weights.
+  const coverage = weight(matchedProfile) / weight(keywords)
+  const novelty = 1 - weight(matchedMessage) / weight(message)
+  const score = 0.65 * coverage + 0.35 * (1 - novelty)
+  const low = score < threshold || (novelty > 0.82 && coverage < threshold)
+  const shared = matchedMessage.slice(0, 8).map((keyword) => keyword.term)
+  const newTerms = message.filter((keyword) => !known.has(keyword.term)).slice(0, 6).map((keyword) => keyword.term)
+  return { coverage, novelty, score, low, shared, newTerms }
 }
 
 export { firstSentence }

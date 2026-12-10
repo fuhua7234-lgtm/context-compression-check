@@ -27,8 +27,18 @@ node portable/bin/ca.mjs off --session ID
 | `context_archive_ingest` | 写入用户授权保存的文本 |
 | `context_archive_toggle` | 指定会话并通过 `enabled` 布尔值设置开关 |
 | `context_archive_compact` | 记录手工检查点 |
-| `context_archive_drift` | 在用户明确确认后更新画像或保留旧画像 |
+| `context_archive_topic_write` | 按单条请求编号写入获准的偏移消息或跳过 |
+| `context_archive_drift` | 在用户另行明确确认后更新画像或保留旧画像 |
+| `context_archive_rules` / `context_archive_notes` | 查规则或笔记 |
+| `context_archive_rule_set` / `context_archive_note_set` | 预览保存指定条目，确认后提交 |
+| `context_archive_rule_remove` / `context_archive_note_remove` | 预览删除指定条目，确认后提交 |
 | `context_archive_sim` | 在独立临时目录运行离线模拟 |
+
+## 写入确认
+
+单条偏移消息的写入和主主题变更分别确认。状态中的 `topicWritePending.id` 用作 `context_archive_topic_write` 的 `request`。明示该条同意写入后，提供 `session`、`request`、`action: write` 和原始 `text`。选择跳过时用 `action: skip`。主主题动作仍由 `context_archive_drift` 处理。
+
+用户发起的规则和笔记新增、修改或删除，先用 `session`、`id` 及写入时的 `text` 请求预览。向用户展示 `before`、`after` 与影响，等待单独明确确认。确认后使用相同参数，并添加该预览返回的 `confirmation`。
 
 ## 来源
 

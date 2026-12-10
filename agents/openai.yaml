@@ -1,0 +1,3 @@
+interface:
+  display_name: "对话续航 · Context Continuity"
+  short_description: "为 AI 长对话保留原话和规则，压缩后找回来源并延续当前任务。"

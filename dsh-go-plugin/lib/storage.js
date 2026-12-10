@@ -54,7 +54,17 @@ export function atomicWrite(path, text) {
   const tmp = path + '.tmp-' + randomUUID()
   try {
     writeFileSync(tmp, text, { flag: 'wx', mode: 0o600 })
-    renameSync(tmp, path)
+    // Windows security scanners and other readers can briefly block an atomic replace.
+    // Retry the rename itself so readers always see the previous or the new complete file.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        renameSync(tmp, path)
+        break
+      } catch (error) {
+        if (process.platform !== 'win32' || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code) || attempt >= 9) throw error
+        Atomics.wait(rest, 0, 0, 10 * (attempt + 1))
+      }
+    }
   } finally {
     unlink(tmp)
   }
@@ -163,7 +173,7 @@ export function prepareJournal(dir, text, maxBytes, journalPart) {
 }
 
 function appendPrepared(dir, op) {
-  if (!['journal.md', 'facts.jsonl'].includes(op.file) ||
+  if (!['journal.md', 'facts.jsonl', 'records.jsonl'].includes(op.file) ||
       typeof op.text !== 'string' || !Number.isSafeInteger(op.offset) || op.offset < 0) {
     throw new Error('Invalid archive write record')
   }
@@ -220,6 +230,8 @@ function replay(dir, id, tx) {
 function apply(dir, tx) {
   for (const op of tx.appends) appendPrepared(dir, op)
   if (tx.profile) atomicWrite(join(dir, 'profile.json'), JSON.stringify(tx.profile))
+  if (tx.writeRules === true) atomicWrite(join(dir, 'rules.json'), JSON.stringify(tx.meta.rules, null, 2) + '\n')
+  if (tx.writeNotes === true) atomicWrite(join(dir, 'notes.json'), JSON.stringify(tx.meta.notes, null, 2) + '\n')
   if (typeof tx.memory === 'string') atomicWrite(join(dir, 'memory.md'), tx.memory)
   atomicWrite(join(dir, 'meta.json'), JSON.stringify(tx.meta))
 }

@@ -1,24 +1,26 @@
-# Context Compression Check
+# 对话续航 · Context Continuity
 
-检查 AI 对话的上下文压缩情况，并按会话在本地保留可核对的记录。适用于长时间运行的编码、调研和协作任务。
+给 AI 长对话留一份可查的本地记录。上下文压缩、会话关闭或任务中断后，可以按消息编号找回已经保存的原话、决定和约束，再从证据处继续工作。
 
-对话压缩后，早期目标、硬约束和未完成事项可能只剩下摘要。这个 Skill 先检查宿主提供的压缩证据，再按需定位归档中的消息出处。接入归档适配器后，可以为指定会话保留收到的文本和事件，在压缩后找回相关内容。
+对话压缩后的摘要可能省略早期要求。「对话续航」先核对宿主提供的压缩证据，再到已开启的会话归档中查原文。代码库与 Skill 的标识沿用 `context-compression-check`。
+
+## 适合谁
+
+- 用 AI 写代码、排查故障的人，需要找回早先的报错原文、文件路径和已经确认的技术方案。
+- 用 AI 做调研、写作或长项目协作的人，需要核对某条结论来自哪一轮、后来有没有改过。
+- 经常分多轮推进同一任务的人，需要恢复之前明确保存的要求、规则和待办线索。
 
 ## 它能做什么
 
 - **确认压缩情况。** 分开报告宿主确认的压缩轮次、当前压缩块数和手工检查点。缺少证据时，说明哪些问题暂时无法核实。
-- **按会话保留本地资料。** 会话默认关闭。开启后记录新收到的事件，关闭即停止写入和摘要注入。归档查询使用明确的会话 ID。
-- **恢复关键细节。** 在归档文本中按消息编号、关键词或路径定位原话，区分原文、摘要和无法核实的内容。
-- **在长会话中继续工作。** 默认累计五次已确认压缩后生成主题画像，摘要保留可定位的历史出处。实际覆盖范围取决于宿主提供的事件和内容。
+- **按会话保留本地资料。** 会话默认关闭。开启后自动记录当前主题的新事件，待确认的偏移消息先暂停写入。关闭即停止写入和摘要注入。归档查询使用明确的会话 ID。
+- **恢复关键细节。** 按关键词、原句、路径、角色或先后顺序查找，再按消息编号分页读回。旧版事实摘录会标明覆盖范围。
+- **保留本会话的长期规则。** 明确保存的规则写在本地，并放在摘要和恢复时注入内容的最前面。
+- **在长会话中继续工作。** 同一个已开启会话默认累计五次宿主确认完成的压缩后，自动生成主题画像。话题偏移需经用户确认才会换主主题。
 
 ## 安装与使用
 
-从 [GitHub Releases](https://github.com/fuhua7234-lgtm/context-compression-check/releases) 下载 ZIP，或使用 Git 克隆仓库。
-
-```sh
-git clone https://github.com/fuhua7234-lgtm/context-compression-check.git
-cd context-compression-check
-```
+将拿到的版本 ZIP 解压，保留完整目录。公开发行版可在 [GitHub Releases](https://github.com/fuhua7234-lgtm/context-compression-check/releases) 查看。核对版本后再使用下方命令。
 
 ### 只使用 Skill 检查对话
 
@@ -26,7 +28,7 @@ cd context-compression-check
 
 启动新会话后，可以请求「帮我确认这个会话压缩过几次，找回最早关于交付范围的要求」。助手会根据当前宿主和本地归档实际提供的证据作答。
 
-### 开启本地归档
+### 开启、暂停和恢复本地归档
 
 归档工具需要 **Node.js 20 或更高版本**，无第三方运行时依赖。
 
@@ -47,14 +49,46 @@ node portable/bin/ca.mjs digest --session SESSION_ID
 node portable/bin/ca.mjs off --session SESSION_ID
 ```
 
-自动写入需要先为宿主配置适配器。MCP 服务入口是 `node portable/bin/mcp.mjs`。同一宿主的钩子、CLI 与 MCP 应使用同一归档目录。设置方法、会话隔离和限制见 [包说明](README-PACKAGE.md)。
+自动写入需要先配置宿主适配器。dsh-go 可在会话信息中切换「存档开关（本会话）」，其他入口可用上面的 `on` 和 `off`。归档关闭期间停止记录和注入。以后用同一个会话 ID 重新开启，旧记录和规则仍在，新记录从重新开启时开始。需要继续任务时，用 `digest` 查摘要，或用下方的 `search` 和 `read` 核对原话。
+
+MCP 服务入口是 `node portable/bin/mcp.mjs`。同一宿主的钩子、CLI 与 MCP 应使用同一归档目录。设置、会话隔离和限制见 [包说明](README-PACKAGE.md)。
+
+## 找回对话与管理规则笔记
+
+```sh
+node portable/bin/ca.mjs search --session SESSION_ID --query "交付范围" --role user --order earliest
+node portable/bin/ca.mjs search --session SESSION_ID --query "D:/releases/manifest.json" --mode exact
+node portable/bin/ca.mjs read --session SESSION_ID --seq 42 --offset 0 --limit 800
+node portable/bin/ca.mjs rule-set --session SESSION_ID --id reply-language --text "本会话以后使用中文回复。"
+node portable/bin/ca.mjs rules --session SESSION_ID --json
+node portable/bin/ca.mjs rule-remove --session SESSION_ID --id reply-language
+```
+
+搜索先缩小候选，读消息时核对角色、出处和是否有后续更正。归档只接受当前已开启的指定会话。模型可通过 MCP 的 `context_archive_search`、`context_archive_read` 和规则工具完成同样的操作。
+
+规则只在本会话生效。使用同一个规则 ID 更新已有规则，关闭归档后规则停止注入，重新开启时恢复。
+
+手动新增、修改或删除文件、笔记和规则时，先由用户提出请求，助手展示目标、变更内容和影响，再等待用户单独确认后执行。上面的规则写入和删除命令先返回预览。确认后，用同一组参数追加 `--confirm TICKET` 再执行。笔记和其他受支持的操作见 [便携工具说明](portable/README.md#手动文件规则和笔记)。
+
+## 主题画像怎样形成和切换
+
+默认阈值是**同一个已开启会话中五次由宿主确认完成的压缩**。用户消息、其他会话和手工 `compact` 检查点各有自己的记录，只有符合上述条件的压缩计入本会话阈值。
+
+例如，归档的主主题原本是「排查 API 超时」，后来同一会话聊到「北海道冬季交通」。
+
+1. **确认是否写入。** 用户问「北海道冬季交通要提前订哪些车票？」助手继续回答，并询问「把这条写入归档，还是跳过？」用户说「只记录这条」后才保存。随后用户问了第二个有关北海道冬季交通的问题，并再次明确同意写入。
+2. **确认主主题。** 默认在连续两条符合检测条件、获准写入且属于同一候选主题的消息后，助手另行询问「把北海道冬季交通设为主要主题，还是保留 API 超时排查？」只有用户明确选择切换，才在同一个目录更新 `profile.json`、`memory.md` 和 `meta.json`。选择保留时，归档继续以 API 超时排查为主。无论怎么选，之前的排查原话和已保存规则都还能查。
+
+dsh-go 面板分别显示「新话题写入」与「主要主题切换」，后者提供「切换为主要主题」和「保留当前主题」。Codex 和 Claude Code 在对话里提示。两个操作也都支持 [CLI 和 MCP](portable/README.md#主题偏移)。
 
 ## 回归与压测
 
-Windows 和 Ubuntu WSL 2 上各通过 16 项回归。模拟 10,000 次确认压缩，共处理 30,000 个宿主事件，重启后的计数仍为 10,000，测试归档约为 4.24 MiB。测试使用合成事件、模拟宿主回调和实际 CLI/MCP 进程。磁盘和内存数据见 [验收报告](TEST-REPORT.md)。
+测试包括真实 CLI/MCP 进程、模拟宿主钩子、长历史精确查找、规则跨压缩恢复和只读取证。覆盖结果与万轮负载见 [验收报告](TEST-REPORT.md)。
 
 ```sh
 node portable/test/smoke.mjs
+node portable/test/recall.mjs
+node portable/test/topics.mjs
 node dsh-go-plugin/test/sim-smart.mjs 10000
 ```
 
@@ -64,4 +98,4 @@ node dsh-go-plugin/test/sim-smart.mjs 10000
 
 ## English summary
 
-Context Compression Check is an agent skill and opt-in local archive for long conversations. It distinguishes confirmed compactions from archive checkpoints and recovers details with traceable message sources. It supports Codex, Claude Code, dsh-go, DSH Desktop/Web, and standalone CLI or MCP clients. See the [portable tool guide](portable/README.md), [test report](TEST-REPORT.md), and [MIT license](LICENSE).
+Context Continuity is an agent skill and opt-in local archive for long conversations, distributed as `context-compression-check`. It distinguishes confirmed compactions from archive checkpoints and recovers details with traceable message sources. It supports Codex, Claude Code, dsh-go, DSH Desktop/Web, and standalone CLI or MCP clients. Off-topic messages require consent before being written. Changing the primary topic in the same session archive requires a separate decision. See the [portable tool guide](portable/README.md), [test report](TEST-REPORT.md), and [MIT license](LICENSE).

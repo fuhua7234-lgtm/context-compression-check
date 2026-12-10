@@ -95,6 +95,21 @@ function turnNotes(manager) {
 function attachUi(ctx, manager, notes) {
   const g = ctx.dshGo
 
+  function chooseTopic(scope, action) {
+    const id = scope?.sessionId
+    if (!id) return { toast: '无法识别当前会话。' }
+    if (manager.topicWritePendingFor(id)) return { toast: '请先在对话中处理新话题的写入确认。', refresh: true }
+    const result = manager.driftById(id, action)
+    if (!result?.enabled) return { toast: '先开启本会话的存档。', refresh: true }
+    if (!result.driftApplied) {
+      return {
+        toast: result.pending ? '选择未生效。请查看待确认主题后重试。' : '当前没有待确认的新主题。',
+        refresh: true,
+      }
+    }
+    return { toast: action === 'update' ? '已切换主要主题。' : '已保留当前主题。', refresh: true }
+  }
+
   g.on(TOGGLE_ID, (scope) => {
     const id = scope?.sessionId || ''
     if (!id) return { toast: '无法识别当前会话。' }
@@ -113,17 +128,18 @@ function attachUi(ctx, manager, notes) {
   g.panel('archive', {
     view: () => ({
       type: 'stack',
-      title: '上下文存档',
+      title: '对话续航',
       children: [
         { type: 'callout', text: { $: 'data.statusText' }, tone: { $: 'data.statusTone' } },
-        { type: 'metric', label: '检测到的压缩', value: { $: 'data.countText' }, caption: { $: 'data.thresholdText' } },
+        { type: 'metric', label: '已确认压缩', value: { $: 'data.countText' }, caption: { $: 'data.thresholdText' } },
         { type: 'callout', text: { $: 'data.topicText' }, tone: 'info' },
         {
           type: 'keyValue',
           items: [
             ['主题画像', { $: 'data.versionText' }],
             ['摘要长度', { $: 'data.memoryText' }],
-            ['主题偏移', { $: 'data.driftText' }],
+            ['新话题写入', { $: 'data.writeText' }],
+            ['主要主题切换', { $: 'data.driftText' }],
             ['存档大小', { $: 'data.sizeText' }],
             ['存档目录', { $: 'data.folder' }],
           ],
@@ -133,37 +149,37 @@ function attachUi(ctx, manager, notes) {
           items: [
             { label: '切换开关', action: 'toggle', style: 'primary' },
             { label: '重建画像', action: 'rebuild' },
-            { label: '更新画像', action: 'update' },
-            { label: '保留旧画像', action: 'keep' },
+            { label: '切换为主要主题', action: 'update' },
+            { label: '保留当前主题', action: 'keep' },
           ],
         },
-        { type: 'text', text: '满 5 次压缩后自动生成主题画像；检测到主题偏移会先问你，再决定是否覆盖。', tone: 'muted' },
+        { type: 'text', text: '压缩次数由宿主确认。消息、会话和手工检查点不计入。', tone: 'muted' },
       ],
     }),
     data: (scope, emit) => {
       const id = scope?.sessionId || ''
       const tick = () => {
         const s = id ? manager.stateById(id) : {}
-        const on = manager.isEnabled(id)
-        const pending = !!s.pending
+        const on = !!s.enabled
+        const pending = on && !!s.pending
+        const writePending = on && s.topicWritePending
         const last = s.lastCompressionAt
           ? new Date(s.lastCompressionAt).toLocaleString('zh-CN', { hour12: false })
           : '还没压缩过'
         emit({
           statusText: on
-            ? (pending ? '自动存档已开启 · 检测到主题偏移，等你确认' : '自动存档已开启')
+            ? (writePending ? '新话题写入待确认' : (pending ? '主要主题切换待确认' : '自动存档已开启'))
             : '自动存档已关闭，不写也不注入',
-          statusTone: on ? (pending ? 'warn' : 'good') : 'warn',
+          statusTone: on && !pending && !writePending ? 'good' : 'warn',
           countText: `${s.compressions || 0} 次`,
-          thresholdText: `满 ${s.threshold || 5} 次生成主题画像`,
+          thresholdText: `累计 ${s.threshold || 5} 次已确认压缩后生成主题画像`,
           topicText: s.topic
-            ? `主题 v${s.profileVersion}：${s.topic}`
-            : `还没满 ${s.threshold || 5} 次；当前用原文摘要`,
+            ? `主要主题：${s.topic}`
+            : '主要主题待识别',
           versionText: s.profileVersion ? `v${s.profileVersion}` : '未生成',
           memoryText: `${s.memoryChars || 0} 字`,
-          driftText: pending
-            ? `待确认（重合度 ${Math.round((s.driftScore || 0) * 100)}%）`
-            : '未检测到',
+          writeText: writePending ? '请在对话中确认是否写入。' : '—',
+          driftText: pending && !writePending ? (s.pendingTopic || '近期讨论与主要主题不同，请选择是否切换。') : '—',
           sizeText: `${fmtBytes(s.journalBytes)} · 上次 ${last}`,
           folder: s.folder || '—',
           lastText: last,
@@ -188,18 +204,8 @@ function attachUi(ctx, manager, notes) {
         manager.rebuildById(id)
         return { toast: '主题画像已重建', refresh: true }
       },
-      update: (scope) => {
-        const id = scope?.sessionId
-        if (!id || !manager.stateById(id)?.pending) return { toast: '当前没有待确认的主题偏移。' }
-        manager.driftById(id, 'update')
-        return { toast: '已按新主题更新画像', refresh: true }
-      },
-      keep: (scope) => {
-        const id = scope?.sessionId
-        if (!id || !manager.stateById(id)?.pending) return { toast: '当前没有待确认的主题偏移。' }
-        manager.driftById(id, 'keep')
-        return { toast: '保留旧画像，6 小时内不再提醒', refresh: true }
-      },
+      update: (scope) => chooseTopic(scope, 'update'),
+      keep: (scope) => chooseTopic(scope, 'keep'),
       refresh: (scope) => {
         if (!scope?.sessionId) return { toast: '无法识别当前会话。' }
         manager.refreshById(scope.sessionId)

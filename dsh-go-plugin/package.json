@@ -1,6 +1,6 @@
 {
   "name": "local-context-archive",
-  "version": "0.2.6",
+  "version": "0.2.8",
   "license": "MIT",
   "private": true,
   "type": "module",
@@ -17,8 +17,8 @@
   "dshGo": {
     "v": 1,
     "title": {
-      "zh": "上下文存档",
-      "en": "Context Archive"
+      "zh": "对话续航",
+      "en": "Context Continuity"
     },
     "icon": "archive",
     "contributes": {
@@ -26,8 +26,8 @@
         {
           "id": "archive",
           "title": {
-            "zh": "上下文存档",
-            "en": "Context Archive"
+            "zh": "对话续航",
+            "en": "Context Continuity"
           },
           "icon": "archive",
           "placement": [

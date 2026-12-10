@@ -3,7 +3,8 @@ import { apply as applyDshGo } from '../../dsh-go-plugin/lib/index.js'
 import { apply as applyDsh } from '../adapters/dsh/lib/index.js'
 
 function mockContext() {
-  const sessionListeners = new Map()
+  const listeners = new Map()
+  const disposers = []
   const actions = new Map()
   const panels = new Map()
   const tailNotes = new Map()
@@ -19,9 +20,18 @@ function mockContext() {
     return () => {}
   } }
   const ctx = {
-    on: (event, callback) => sessionListeners.set(event, callback),
+    on(event, callback) {
+      if (!listeners.has(event)) listeners.set(event, new Set())
+      const handlers = listeners.get(event)
+      handlers.add(callback)
+      return () => handlers.delete(callback)
+    },
     inject: (services, activate) => activate({ dshGo, systemPrompt }),
-    effect: (activate) => activate(),
+    effect(activate) {
+      const dispose = activate()
+      if (typeof dispose === 'function') disposers.push(dispose)
+      return dispose
+    },
     systemPrompt,
     logger: { warn: () => {} },
   }
@@ -30,20 +40,43 @@ function mockContext() {
     actions,
     panels,
     tailNotes,
+    emit(event, ...args) {
+      const handlers = listeners.get(event)
+      assert.ok(handlers?.size, `The host registered ${event} listeners`)
+      for (const listener of handlers) listener(...args)
+    },
     event(id, event, snapshotEvents) {
-      const listener = sessionListeners.get('session/event')
-      assert.equal(typeof listener, 'function')
-      return listener({ id, snapshotEvents }, event)
+      this.emit('session/event', { id, snapshotEvents }, event)
     },
     stream(options, initial, repair) {
-      const middleware = sessionListeners.get('llm/stream')
-      assert.equal(typeof middleware, 'function', 'The host registered DSH stream middleware')
+      const handlers = listeners.get('llm/stream')
+      assert.equal(handlers?.size, 1, 'The host registered DSH stream middleware')
+      const [middleware] = handlers
       return middleware.call({ stream: repair }, options, () => initial(options))
     },
     digest(id) {
       assert.ok(contextSource, 'The host registered a systemPrompt provider')
       return contextSource.text({ agent: { session: { id } } })
     },
+    dispose() {
+      for (const dispose of disposers.splice(0).reverse()) dispose()
+      listeners.clear()
+    },
+  }
+}
+
+export function mockDshAgent(id, messages = []) {
+  const restrictions = new Set()
+  const tools = {
+    restrict(restriction) {
+      restrictions.add(restriction)
+      return () => assert.ok(restrictions.delete(restriction), 'A restriction is disposed once')
+    },
+  }
+  return {
+    session: { id, deriveMessages: () => messages },
+    ctx: { get: (key) => key === 'tools' ? tools : undefined },
+    toolRestrictions: () => [...restrictions],
   }
 }
 

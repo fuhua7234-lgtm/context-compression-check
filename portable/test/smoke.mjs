@@ -7,6 +7,7 @@ import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { createManager } from '../lib/core.js'
+import { testDshContinuationTools, testDshStrictStreaming } from './dsh-continuation.mjs'
 import { attachDshGoMock, attachDshMock } from './host-mocks.mjs'
 
 const base = mkdtempSync(join(tmpdir(), 'context-archive-regression-'))
@@ -108,7 +109,7 @@ function startMcp(root) {
   }
 }
 
-function compactRepairPayload(options) {
+function compactRepairPayload(options, expectsAddition = false) {
   assert.equal(options.tools, undefined)
   assert.equal(options.toolHistory, undefined)
   assert.equal(options.stop, undefined)
@@ -125,7 +126,9 @@ function compactRepairPayload(options) {
   assert.ok(Buffer.byteLength(options.system) + Buffer.byteLength(serialized) <= 12 * 1024)
   assert.doesNotMatch(serialized, /OLD_HISTORY_DO_NOT_SEND|OLD_SYSTEM_DO_NOT_SEND|Original setup/)
   const payload = JSON.parse(serialized)
-  assert.deepEqual(Object.keys(payload).sort(), ['candidate', 'prose', 'request', 'rules'])
+  const keys = ['candidate', 'prose', 'request', 'rules']
+  if (expectsAddition) keys.unshift('addition')
+  assert.deepEqual(Object.keys(payload).sort(), keys)
   return payload
 }
 
@@ -626,6 +629,65 @@ try {
     assert.equal(visible(compactAlreadyEnough), compactProse)
     assert.equal(compactRepairs, 1)
 
+    const appendStory = 'append-only-fiction'
+    m.setEnabled(appendStory, true)
+    m.setRuleById(appendStory, 'novel-word-count', '本会话每轮续写的小说正文写 300–400 个中文汉字。')
+    const plainResponse = (text, usage) => async function* () {
+      yield { type: 'block-start', index: 0, blockType: 'text' }
+      yield { type: 'text-delta', index: 0, text }
+      yield { type: 'block-end', index: 0, block: { type: 'text', text } }
+      if (usage) yield { type: 'usage', usage }
+      yield { type: 'finish', reason: { kind: 'stop' }, replayState: { response: 'old provider frame' } }
+    }
+    const continuation = '继续'
+    const appendRequest = request(continuation, { sessionId: appendStory })
+    const suffix = '风'.repeat(162) + '。'
+    const combined = short + '\n\n' + suffix
+    let appends = 0
+    const appendWith = (text) => (options) => {
+      appends += 1
+      assert.equal(options.sessionId, appendStory)
+      assert.equal(options.purpose, 'context-archive-prose-repair')
+      assert.equal(options.maxTokens, 452)
+      const payload = compactRepairPayload(options, true)
+      assert.equal(payload.request, continuation)
+      assert.equal(payload.candidate, short)
+      assert.deepEqual(payload.rules, [])
+      assert.deepEqual(payload.prose, { hanCount: 188, min: 300, max: 400, target: 350 })
+      assert.deepEqual(payload.addition, { min: 112, max: 212, target: 162 })
+      return plainResponse(text, repairUsage)()
+    }
+    const appendedOutput = await collect(host.stream(appendRequest, plainResponse(short, originalUsage), appendWith(suffix)))
+    assert.equal(appends, 1)
+    assert.equal(visible(appendedOutput), combined)
+    assert.equal(appendedOutput.filter(({ type }) => type === 'block-start').length, 1)
+    assert.deepEqual(appendedOutput.filter(({ type }) => type === 'block-end').map(({ block }) => block),
+      [{ type: 'text', text: combined }])
+    assert.deepEqual(appendedOutput.filter(({ type }) => type === 'usage'), [{ type: 'usage', usage: originalUsage }])
+    assert.deepEqual(appendedOutput.filter(({ type }) => type === 'finish'), [{ type: 'finish', reason: { kind: 'stop' } }])
+
+    const repeated = await collect(host.stream(appendRequest, plainResponse(short, originalUsage), appendWith(short)))
+    assert.equal(appends, 2)
+    assert.equal(visible(repeated), '')
+    assert.equal(repeated.at(-1).reason.failure.code, 'CONTEXT_ARCHIVE_PROSE_LENGTH')
+    const firstParagraph = '竹'.repeat(130) + '。'
+    const twoParagraphs = firstParagraph + '\n\n' + '桥'.repeat(58) + '。'
+    const earlierParagraphRepeated = await collect(host.stream(appendRequest, plainResponse(twoParagraphs), (options) => {
+      assert.equal(compactRepairPayload(options, true).candidate, twoParagraphs)
+      return plainResponse(firstParagraph)()
+    }))
+    assert.equal(visible(earlierParagraphRepeated), '')
+    assert.equal(earlierParagraphRepeated.at(-1).reason.failure.code, 'CONTEXT_ARCHIVE_PROSE_LENGTH')
+    const unfinished = short.slice(0, -1)
+    let fullRewrites = 0
+    const completed = await collect(host.stream(appendRequest, plainResponse(unfinished), (options) => {
+      fullRewrites += 1
+      assert.equal(compactRepairPayload(options).candidate, unfinished)
+      return plainResponse(repaired)()
+    }))
+    assert.equal(fullRewrites, 1)
+    assert.equal(visible(completed), repaired)
+
     for (const options of [
       request('确认'),
       request('今天几号？'),
@@ -653,6 +715,22 @@ try {
     m.setEnabled(id, false)
     assert.equal(visible(await collect(host.stream(request('继续写下一段'), response(short), repair))), short)
     assert.equal(repairs, 2)
+  })
+
+
+  await check('DSH · skip tools only on scoped plain fiction continuations', () => {
+    for (const [name, attachHost] of [['go', attachDshGoMock], ['headless', attachDshMock]]) {
+      const root = at('continuation-tools-' + name)
+      testDshContinuationTools(withRoot(root, attachHost), root)
+    }
+  })
+
+
+  await check('DSH · hide unchecked fiction through tool steps and preserve unrestricted streaming', async () => {
+    for (const [name, attachHost] of [['go', attachDshGoMock], ['headless', attachDshMock]]) {
+      const root = at('continuation-stream-' + name)
+      await testDshStrictStreaming(withRoot(root, attachHost), root)
+    }
   })
 
 
@@ -792,6 +870,18 @@ try {
     assert.deepEqual(auxiliary, [
       'context-archive-rule-review', 'context-archive-rule-repair', 'context-archive-rule-review',
     ])
+
+    const duplicateCandidateCalls = []
+    const unchanged = await collect(host.stream(request(semanticChat), answer(raw), (options) => {
+      duplicateCandidateCalls.push(options.purpose)
+      if (options.purpose === 'context-archive-rule-review') return answer('["fail"]')()
+      assert.equal(options.purpose, 'context-archive-rule-repair')
+      assert.equal(compactRepairPayload(options).candidate, raw)
+      return answer(raw)()
+    }))
+    assert.equal(visible(unchanged), '')
+    assert.equal(unchanged.at(-1).reason.failure.code, 'CONTEXT_ARCHIVE_HARD_RULES')
+    assert.deepEqual(duplicateCandidateCalls, ['context-archive-rule-review', 'context-archive-rule-repair'])
 
     const unverified = await collect(host.stream(request(semanticChat), answer(raw), () => answer('["pass","pass"]')()))
     assert.equal(visible(unverified), '')

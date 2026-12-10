@@ -24,24 +24,25 @@ function attachBackend(ctx, manager, onTurn) {
     }
   })
 
-  const register = (systemPrompt) => {
+  const register = (scope, systemPrompt) => {
     if (!systemPrompt || typeof systemPrompt.context !== 'function') return
-    ctx.effect(() => systemPrompt.context({
+    const install = () => systemPrompt.context({
       name: 'dsh:context-archive',
       order: 60,
-      // user-role snapshot at the tail of history; unchanged text is deduped by agent-loop
+      // The host deduplicates unchanged user-role snapshots.
       text: (context) => {
-        try { return dshProseText(ctx, manager, context?.agent) } catch { return '' }
+        try { return dshProseText(manager, context?.agent) } catch { return '' }
       },
-    }))
+    })
+    if (typeof scope.effect === 'function') scope.effect(install)
+    else install()
   }
 
-  const sp = typeof ctx.get === 'function' ? ctx.get('systemPrompt') : ctx.systemPrompt
-  if (sp) register(sp)
-  else if (typeof ctx.inject === 'function') {
-    ctx.inject(['systemPrompt'], (child) => {
-      try { register(child.systemPrompt) } catch { /* ignore */ }
-    })
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['systemPrompt'], (child) => register(child, child.systemPrompt))
+  } else {
+    const systemPrompt = typeof ctx.get === 'function' ? ctx.get('systemPrompt') : ctx.systemPrompt
+    register(ctx, systemPrompt)
   }
 }
 

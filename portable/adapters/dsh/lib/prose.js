@@ -97,6 +97,15 @@ export function proseBounds(rules) {
   return { min: min ?? 1, max }
 }
 
+export function isStandaloneProseLengthRule(rule) {
+  if (rule?.id !== NOVEL_WORD_COUNT_RULE_ID || typeof rule.text !== 'string') return false
+  const text = rule.text.normalize('NFKC').trim().replace(/[。！？!?；;]+$/u, '')
+  const scope = NOVEL_BODY.exec(text)
+  if (!scope) return false
+  const expression = text.slice(scope[0].length).trim()
+  return RANGE.test(expression) || MINIMUM.test(expression) || MAXIMUM.test(expression)
+}
+
 export function validateProse(text, bounds) {
   const hanCount = countHan(text)
   if (bounds == null) return { hanCount, min: null, max: null, pass: true }

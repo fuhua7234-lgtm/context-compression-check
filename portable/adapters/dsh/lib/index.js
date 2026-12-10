@@ -21,7 +21,7 @@ export function apply(ctx) {
     ctx.systemPrompt.context({
       name: 'dsh:context-archive',
       order: 60,
-      text: (context) => dshProseText(ctx, manager, context?.agent),
+      text: (context) => dshProseText(manager, context?.agent),
     })
   })
 }

@@ -4,7 +4,7 @@ import { readEvidence, searchEvidence } from '../lib/evidence.js'
 import { readFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 import {
-  applyTopicWrite, changeEntry, confirmationPattern, entryIdPattern, messageEvent, messageRoles,
+  applyTopicWrite, changeEntry, checkSessionProse, confirmationPattern, entryIdPattern, messageEvent, messageRoles,
   requireSession, simulation, usingCurrentEvidence,
 } from './operations.mjs'
 
@@ -20,7 +20,7 @@ const confirmation = {
 }
 const sequence = { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER }
 const explicitSessionTools = new Set([
-  'rules', 'rule_set', 'rule_remove', 'notes', 'note_set', 'note_remove', 'topic_write', 'search', 'read',
+  'rules', 'rule_set', 'rule_remove', 'notes', 'note_set', 'note_remove', 'topic_write', 'check_prose', 'search', 'read',
 ])
 const definitions = [
   tool('status', '查看会话状态、新话题写入审批、主要主题及切换确认。默认累计 5 次宿主确认完成的上下文压缩生成主题画像，手工检查点另计。', { session }),
@@ -32,6 +32,9 @@ const definitions = [
   tool('rule_remove', '预览删除指定会话规则。展示前后内容并得到用户明确同意后，再提供该预览的 confirmation 提交。', {
     session, id: entryKey, confirmation,
   }, ['id']),
+  tool('check_prose', '只读验收即将发送的小说正文。按已确认的本会话字数规则计算汉字数并返回 pass。只传最终正文候选，失败时修改后再核对。', {
+    session, text: { type: 'string', maxLength: 12000 },
+  }, ['text']),
   tool('notes', '列出指定会话的手工备注。', { session }),
   tool('note_set', '预览新增或修改手工备注。展示前后内容并得到用户明确同意后，再提供该预览的 confirmation 提交。', {
     session, id: entryKey, text: entryText, confirmation,
@@ -130,6 +133,8 @@ function execute(name, args) {
     }
     case 'context_archive_rules':
       return archive.rulesById(id)
+    case 'context_archive_check_prose':
+      return checkSessionProse(archive, id, args.text)
     case 'context_archive_notes':
       return archive.notesById(id)
     case 'context_archive_rule_set':

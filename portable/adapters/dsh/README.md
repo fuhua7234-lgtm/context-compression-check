@@ -11,6 +11,10 @@ node /absolute/path/portable/bin/ca.mjs off --session ID
 
 把路径和 profile 替换为自己的设置，安装后重启 DSH 引擎。支持的 DSH 版本见 `package.json` 的 `engines.dsh`。
 
+## 小说正文验字
+
+在支持 `llm/stream` 的 DSH 引擎中，已开启存档且确认了 `novel-word-count` 规则的会话，可以在显示前校验续写正文。超出范围时至多用一次重写；如果仍未通过，本轮显示实际字数提示。CLI/MCP 的只读验稿也可以单独使用。 [小说正文校验](../../../references/verified-fiction.md)
+
 ## 在对话中确认写入
 
 插件负责发现待确认消息和提示。要让助手在用户答复后提交选择，请在实际运行会话的 DSH 引擎中配置本仓库的 MCP 服务。以下是添加到当前 Cordis profile 的插件条目，路径需要在引擎主机上可访问。示例使用明确的 `CA_HOME`，DSH 引擎也要使用同一归档目录。 [DSH 官方 MCP 客户端配置](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/mcp/mcp-client/README.md#minimal-configuration)

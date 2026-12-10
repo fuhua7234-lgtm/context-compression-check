@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createManager } from '../lib/core.js'
+import { proseBounds, validateProse } from '../lib/prose.js'
 
 export const messageRoles = Object.freeze(['user', 'assistant', 'tool'])
 export const entryIdPattern = '^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$'
@@ -63,6 +64,17 @@ export function changeEntry(manager, { session, collection, mode, id, text, conf
     : (mode === 'remove' ? manager.removeNoteById(session, id, expected) : manager.setNoteById(session, id, after, expected))
   return { ...proposal, pendingConfirmation: false, applied: true, items: result }
 }
+
+export function checkSessionProse(manager, session, text) {
+  if (typeof text !== 'string' || Array.from(text).length > 12000) {
+    throw new Error('正文须为文本，最多 12000 个 Unicode 字符。')
+  }
+  if (!manager.isEnabled(session)) throw new Error('本会话存档已关闭。')
+  const bounds = proseBounds(manager.rulesById(session))
+  if (!bounds) throw new Error('本会话尚无可校验的小说正文字数规则。请先确认保存 novel-word-count。')
+  return { session, ...validateProse(text, bounds) }
+}
+
 
 export function applyTopicWrite(manager, session, request, action, text) {
   if (typeof request !== 'string' || !request.trim()) throw new Error('需要待确认写入的请求 ID。')

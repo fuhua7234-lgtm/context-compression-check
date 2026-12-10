@@ -59,6 +59,13 @@ node bin/ca.mjs note-set --session ID --id follow-up --text "跟进导出验证"
 
 `rule-set`、`rule-remove` 和 `note-remove` 也通过同一流程提交。删除预览列出将移除的条目。MCP 使用 `confirmation` 参数传入票据。对应工具为 `context_archive_rules`、`context_archive_rule_set`、`context_archive_rule_remove`、`context_archive_notes`、`context_archive_note_set` 和 `context_archive_note_remove`，均需明确提供 `session`。
 
+## 校验小说正文
+
+对话续航可按当前会话已确认的 `novel-word-count` 规则计算候选小说正文的汉字数。保存规则示例为「本会话每轮续写的小说正文写 300–400 个中文汉字。」规则变更使用上面的预览与确认流程。
+
+- MCP 使用 `context_archive_check_prose`，传入真实会话 ID `session` 和独立的最终正文候选 `text`，返回 `hanCount`、`min`、`max` 和 `pass`。校验为只读。
+- 终端可用 `node bin/ca.mjs prose-check --session ID --stdin`，通过 UTF-8 标准输入提供小说正文。结果仍需查看 `pass`。
+
 ## 查找与规则
 
 - `search --session ID --query TEXT` 可配 `--mode exact`、`--role user|assistant|tool`、`--order earliest|latest|relevance`、`--before-seq`、`--after-seq` 和 `--limit`。先看命中的消息编号、角色和出处，再定位正文。首条或末条可以省略查询词，值本身以短横线开头时可用等号写法。

@@ -35,6 +35,11 @@ function mockContext() {
       assert.equal(typeof listener, 'function')
       return listener({ id, snapshotEvents }, event)
     },
+    stream(options, initial, repair) {
+      const middleware = sessionListeners.get('llm/stream')
+      assert.equal(typeof middleware, 'function', 'The host registered DSH stream middleware')
+      return middleware.call({ stream: repair }, options, () => initial(options))
+    },
     digest(id) {
       assert.ok(contextSource, 'The host registered a systemPrompt provider')
       return contextSource.text({ agent: { session: { id } } })

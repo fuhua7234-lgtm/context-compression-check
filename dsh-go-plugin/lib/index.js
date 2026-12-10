@@ -1,6 +1,7 @@
 // dsh-go native plugin: 自动上下文存档、主题画像、主题偏移提醒与开关。
 // 存档在 $DSH_HOME/context-archive/<session-id>/，每个会话一个文件夹，追加写入。
 import { createManager } from './core.js'
+import { attachProseGuard, dshProseText } from './prose-guard.js'
 
 export const name = 'local-context-archive'
 
@@ -30,7 +31,7 @@ function attachBackend(ctx, manager, onTurn) {
       order: 60,
       // user-role snapshot at the tail of history; unchanged text is deduped by agent-loop
       text: (context) => {
-        try { return manager.textFor(context?.agent, { stableSnapshot: true }) } catch { return '' }
+        try { return dshProseText(ctx, manager, context?.agent) } catch { return '' }
       },
     }))
   }
@@ -265,5 +266,6 @@ export function apply(ctx) {
   const manager = createManager()
   const notes = turnNotes(manager)
   attachBackend(ctx, manager, notes.onEvent)
+  attachProseGuard(ctx, manager)
   ctx.inject(['dshGo'], (child) => attachUi(child, manager, notes))
 }

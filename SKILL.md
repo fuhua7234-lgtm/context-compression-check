@@ -2,7 +2,7 @@
 name: context-compression-check
 license: MIT
 description: >-
-  Verify context compaction and recover specific, attributable evidence from the current session. Use when the user asks what they said earlier, which decision is current after corrections, whether an earlier detail survived compaction, or asks to save an explicit standing rule or review a pending topic change for this session. 用于长对话查找原话、核对压缩、保存本会话的明确长期规则和确认主题偏移。
+  Verify context compaction and recover traceable details in the current chat. Use for earlier wording, current decisions, standing rules, pending topic changes, or continuing fiction with an explicitly saved Chinese-character range. 用于核对压缩、找回原话、管理长期规则，以及按已确认的汉字数范围续写小说。
 ---
 
 # 对话续航 · Context Continuity
@@ -23,8 +23,12 @@ description: >-
 
 ## 保存用户明确设定的长期规则
 
-- 用户提出保存、改写或取消长期规则时，先查现有规则，再用 `context_archive_rule_set` / `context_archive_rule_remove` 或 CLI 对应命令预览。展示本会话 ID、条目和拟变更内容，等待单独明确确认后再提交。修改同一要求时沿用规则 ID。
+- 用户提出保存、改写或取消长期规则时，先查现有规则，再用 `context_archive_rule_set` / `context_archive_rule_remove` 或 CLI 对应命令预览。展示本会话 ID、条目和拟变更内容，等待单独明确确认后再提交。修改同一要求时沿用规则 ID。 用户只确认保存时，简短确认结果后结束本轮；收到续写要求再写正文。
 - 归档已经开启时才能保存规则。当前用户的明确修改优先于历史记录。一般任务的一次性要求、转述、假设、示例和助手提议都保持为历史证据。
+
+## 按已保存的汉字数范围续写小说
+
+正在续写小说时，包括在已有小说情节的会话里说「继续」或「接着写」，如果本会话已有确认保存的 `novel-word-count` 规则，按 [小说正文校验](references/verified-fiction.md) 核对每次交付的正文。使用校验通过的正文直接续写。普通问答、讨论和归档操作照常处理。
 
 ## 处理待确认的主题偏移
 

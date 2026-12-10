@@ -445,6 +445,113 @@ try {
   })
 
 
+  await check('CLI and MCP · count actual novel prose using a confirmed per-session rule without saving drafts', async () => {
+    const root = at('novel-proof')
+    const id = 'novel-with-count'
+    const other = 'other-novel'
+    const m = createManager({ root })
+    m.setEnabled(id, true)
+    m.setEnabled(other, true)
+    const rule = '从上一幕接着写，每轮最终发给用户的小说正文写 300–400 个中文汉字，目标约 350 字。思考、草稿和标点不算。正文不足 300 字就先补够再发送。'
+    const args = ['rule-set', '--session', id, '--id', 'novel-word-count', '--text', rule]
+    const preview = JSON.parse(ca(root, ...args))
+    const control = startMcp(root)
+    try {
+      await control.initialize()
+      const short = '松'.repeat(188) + '。'
+      const unconfirmed = await control.tool('check_prose', { session: id, text: short })
+      assert.equal(unconfirmed.isError, true)
+      const saved = JSON.parse(ca(root, ...args, '--confirm', preview.confirmation))
+      assert.equal(saved.applied, true)
+      const before = m.stateById(id)
+      const fail = await control.tool('check_prose', { session: id, text: short })
+      assert.equal(fail.isError, false)
+      assert.deepEqual(fail.data, { session: id, hanCount: 188, min: 300, max: 400, pass: false })
+      const exact = '云'.repeat(299) + '𠮷，!12 OK'
+      const repaired = JSON.parse(run(root, [cli, 'prose-check', '--session', id, '--stdin'], exact))
+      assert.deepEqual(repaired, { session: id, hanCount: 300, min: 300, max: 400, pass: true })
+      assert.equal((await control.tool('check_prose', { session: id, text: '云'.repeat(401) })).data.pass, false)
+      assert.equal((await control.tool('check_prose', { session: other, text: exact })).isError, true)
+      assert.deepEqual(m.stateById(id), before)
+      assert.equal(existsSync(join(m.directory(id), 'records.jsonl')), false)
+      m.setEnabled(id, false)
+      assert.equal((await control.tool('check_prose', { session: id, text: exact })).isError, true)
+    } finally { await control.close() }
+  })
+
+
+  await check('DSH · hide short fiction, retry once, deliver verified prose, and leave unrelated turns unchanged', async () => {
+    const root = at('guarded-fiction')
+    const host = withRoot(root, attachDshGoMock)
+    const m = createManager({ root })
+    const id = 'fiction-guard'
+    const other = 'different-fiction'
+    m.setEnabled(id, true)
+    m.setEnabled(other, true)
+    m.setRuleById(id, 'novel-word-count', '本会话每轮续写的小说正文写 300–400 个中文汉字。')
+    const userMessage = (text) => ({ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text }] })
+    const intro = '樵夫走到渡口，回过身来，向众人挥手。'
+    const short = intro + '\n\n' + '江'.repeat(188 - (intro.match(/\p{Script=Han}/gu) ?? []).length) + '。'
+    const repaired = '云'.repeat(350)
+    const response = (text) => async function* () {
+      yield { type: 'block-start', index: 0, blockType: 'reasoning' }
+      yield { type: 'block-end', index: 0, block: { type: 'reasoning', text: '先思考，草稿字数不能算。' } }
+      yield { type: 'block-start', index: 1, blockType: 'text' }
+      yield { type: 'text-delta', index: 1, text }
+      yield { type: 'block-end', index: 1, block: { type: 'text', text } }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    }
+    const visible = (chunks) => chunks.filter((chunk) => chunk.type === 'text-delta').map((chunk) => chunk.text).join('')
+    const request = (text, fields) => ({
+      sessionId: id,
+      messages: [
+        userMessage(text),
+        { role: 'user', source: { kind: 'runtime-context-reminder' }, content: [{ type: 'text', text: '存档参考' }] },
+      ],
+      ...fields,
+    })
+    async function collect(stream) {
+      const output = []
+      for await (const chunk of stream) output.push(chunk)
+      return output
+    }
+    let repairs = 0
+    const repair = (options) => {
+      repairs += 1
+      assert.equal(options.sessionId, id)
+      assert.equal(options.purpose, 'context-archive-prose-repair')
+      assert.match(options.messages.at(-1).content[0].text, /188/)
+      return response(repaired)()
+    }
+    const output = await collect(host.stream(request('拜拜 我们还会再见的'), response(short), repair))
+    assert.equal(visible(output), repaired)
+    assert.equal(repairs, 1)
+    assert.equal(output.at(-1).reason.kind, 'stop')
+
+    const alreadyEnough = await collect(host.stream(request('继续写下一段'), response(repaired), repair))
+    assert.equal(visible(alreadyEnough), repaired)
+    assert.equal(repairs, 1)
+    const failed = await collect(host.stream(request('继续写下一段'), response(short), () => response(short)()))
+    assert.equal(visible(failed), '')
+    assert.equal(failed.at(-1).reason.kind, 'error')
+    assert.equal(failed.at(-1).reason.failure.code, 'CONTEXT_ARCHIVE_PROSE_LENGTH')
+
+    for (const options of [
+      request('确认'),
+      request('今天几号？'),
+      request('这轮只写100字'),
+      request('继续写下一段', { sessionId: other }),
+      request('继续写下一段', { purpose: 'compaction' }),
+    ]) {
+      const passThrough = await collect(host.stream(options, response(short), repair))
+      assert.equal(visible(passThrough), short)
+    }
+    m.setEnabled(id, false)
+    assert.equal(visible(await collect(host.stream(request('继续写下一段'), response(short), repair))), short)
+    assert.equal(repairs, 1)
+  })
+
+
   await check('Codex · lifecycle hooks, deduplicated completion and re-enable boundary', () => {
     const root = at('codex')
     const id = 'codex-thread'

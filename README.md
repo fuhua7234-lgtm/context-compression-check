@@ -66,6 +66,8 @@ node portable/bin/ca.mjs rule-remove --session SESSION_ID --id reply-language
 
 规则只在本会话生效。使用同一个规则 ID 更新已有规则，关闭归档后规则停止注入，重新开启时恢复。
 
+同一部小说需要固定每轮字数时，可以为该聊天确认保存 `novel-word-count`，再用本地工具核对真实正文。支持流式验字的 DSH 会话可以自动执行。 [小说正文校验](references/verified-fiction.md)
+
 手动新增、修改或删除文件、笔记和规则时，先由用户提出请求，助手展示目标、变更内容和影响，再等待用户单独确认后执行。上面的规则写入和删除命令先返回预览。确认后，用同一组参数追加 `--confirm TICKET` 再执行。笔记和其他受支持的操作见 [便携工具说明](portable/README.md#手动文件规则和笔记)。
 
 ## 主题画像怎样形成和切换

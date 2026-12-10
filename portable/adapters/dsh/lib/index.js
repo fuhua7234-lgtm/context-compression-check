@@ -1,11 +1,13 @@
 // Headless DSH adapter: archive on every session event, inject the digest via systemPrompt.
 // Toggle with: context-archive toggle --session ID
 import { createManager } from './core.js'
+import { attachProseGuard, dshProseText } from './prose-guard.js'
 
 export const name = 'local-context-archive-dsh'
 
 export function apply(ctx) {
   const manager = createManager()
+  attachProseGuard(ctx, manager)
 
   ctx.on('session/event', (session, event) => {
     try {
@@ -19,7 +21,7 @@ export function apply(ctx) {
     ctx.systemPrompt.context({
       name: 'dsh:context-archive',
       order: 60,
-      text: (context) => manager.textFor(context?.agent, { stableSnapshot: true }),
+      text: (context) => dshProseText(ctx, manager, context?.agent),
     })
   })
 }

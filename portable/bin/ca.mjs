@@ -2,13 +2,13 @@
 import { readFileSync } from 'node:fs'
 import { createManager } from '../lib/core.js'
 import { readEvidence, searchEvidence } from '../lib/evidence.js'
-import { applyTopicWrite, changeEntry, messageEvent, messageRoles, requireSession, simulation, usingCurrentEvidence } from './operations.mjs'
+import { applyTopicWrite, changeEntry, checkSessionProse, messageEvent, messageRoles, requireSession, simulation, usingCurrentEvidence } from './operations.mjs'
 
 const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
 const argv = process.argv.slice(2)
 const cmd = argv.shift() || 'help'
 const explicitSessionCommands = new Set([
-  'rules', 'rule-set', 'rule-remove', 'notes', 'note-set', 'note-remove', 'topic-write', 'search', 'read',
+  'rules', 'rule-set', 'rule-remove', 'notes', 'note-set', 'note-remove', 'topic-write', 'prose-check', 'search', 'read',
 ])
 
 function opt(name, fallback) {
@@ -59,6 +59,7 @@ const HELP = [
   '  ca rules  --session ID [--json]',
   '  ca rule-set --session ID --id RULE_ID --text "..." [--confirm 确认码]',
   '  ca rule-remove --session ID --id RULE_ID [--confirm 确认码]',
+  '  ca prose-check --session ID (--stdin 或 --text "小说正文")',
   '  ca notes --session ID [--json]',
   '  ca note-set --session ID --id NOTE_ID --text "..." [--confirm 确认码]',
   '  ca note-remove --session ID --id NOTE_ID [--confirm 确认码]',
@@ -133,6 +134,13 @@ async function main() {
       session, collection, mode, id: opt('id'), text: opt('text'), confirmation: opt('confirm'),
     }))
   }
+  if (cmd === 'prose-check') {
+    const text = opt('text')
+    if (!argv.includes('--stdin') && typeof text === 'string') return print(checkSessionProse(m, session, text))
+    if (argv.includes('--stdin') && text === undefined) return print(checkSessionProse(m, session, readFileSync(0, 'utf8')))
+    throw new Error('请用 --stdin 或 --text 提供要校验的小说正文。')
+  }
+
   if (cmd === 'topic-write') {
     return print(applyTopicWrite(m, session, opt('request'), opt('action'), opt('text')))
   }

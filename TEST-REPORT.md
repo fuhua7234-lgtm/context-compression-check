@@ -2,6 +2,10 @@
 
 2026-12-10（Asia/Shanghai）。测试使用独立的本地目录和合成会话。
 
+## v0.6.2 完整安装说明复查
+
+完整安装提示词覆盖 Skill、MCP 和归档钩子。验证了 Codex TOML、Claude Code JSON、包内 Skill 结构、33 个文档链接及锚点。CLI 与 stdio MCP 均报告 0.6.2，MCP 可列出 16 项工具。Windows 与 Ubuntu 24.04 WSL 2 各通过 19 项集成回归、100 项检索与规则断言和 11 项话题场景。
+
 ## v0.6.1 发布复查
 
 便携工具 0.6.1，dsh-go 插件 0.2.9。在 Windows（Node.js 24.19.0）和 Ubuntu 24.04 WSL 2（Node.js 20.20.2）分别通过 19 项集成回归、100 项检索与规则断言、11 项话题流程模拟。

@@ -1,6 +1,6 @@
 # DSH 桌面与 Web 适配
 
-此 Cordis 插件监听实时会话事件，并通过 `systemPrompt.context` 注入摘要。新会话默认关闭。
+此 Cordis 插件监听实时会话事件，并通过 `systemPrompt.context` 提供压缩时保存的历史参考。新会话默认关闭。普通聊天逐条记录，需要原话时按需查找。
 
 ```bash
 dsh plugin --profile web add /absolute/path/portable/adapters/dsh

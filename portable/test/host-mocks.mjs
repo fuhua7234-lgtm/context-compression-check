@@ -51,9 +51,14 @@ export function attachDshMock() {
 export function attachDshGoMock() {
   const host = mockContext()
   applyDshGo(host.ctx)
-  host.toggle = (id) => {
-    const action = host.actions.get('archive-strip') || host.actions.get('archive-toggle')
+  host.openArchive = (id) => {
+    const action = host.actions.get('archive-strip')
     assert.equal(typeof action, 'function', 'Session Info archive action')
+    return action({ sessionId: id })
+  }
+  host.setArchive = (id, enabled) => {
+    const action = host.panels.get('archive').actions[enabled ? 'enable' : 'disable']
+    assert.equal(typeof action, 'function', 'Explicit session archive action')
     return action({ sessionId: id })
   }
   host.panelState = (id) => {

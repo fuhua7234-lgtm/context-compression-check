@@ -42,7 +42,7 @@ function sample(round) {
 try {
   const id = 'benchmark-dsh-go'
   const host = attachDshGoMock()
-  const actionResult = host.toggle(id)
+  const actionResult = host.setArchive(id, true)
   assert.match(actionResult.toast, /开启/)
   const manager = createManager({ root: base })
   assert.equal(manager.stateById(id).enabled, true)

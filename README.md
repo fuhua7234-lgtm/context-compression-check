@@ -47,7 +47,7 @@ node portable/bin/ca.mjs digest --session SESSION_ID
 node portable/bin/ca.mjs off --session SESSION_ID
 ```
 
-自动写入需要先配置宿主适配器。dsh-go 可在会话信息中切换「存档开关（本会话）」，其他入口可用上面的 `on` 和 `off`。归档关闭期间停止记录和注入。以后用同一个会话 ID 重新开启，旧记录和规则仍在，新记录从重新开启时开始。需要继续任务时，用 `digest` 查摘要，或用下方的 `search` 和 `read` 核对原话。
+自动写入需要先配置宿主适配器。dsh-go 在「信息 → 查看本会话存档」打开状态面板，再按需要开启或关闭。其他入口可用上面的 `on` 和 `off`。归档关闭期间停止记录和注入。以后用同一个会话 ID 重新开启，旧记录和规则仍在，新记录从重新开启时开始。需要继续任务时，用 `digest` 查摘要，或用下方的 `search` 和 `read` 核对原话。
 
 MCP 服务入口是 `node portable/bin/mcp.mjs`。同一宿主的钩子、CLI 与 MCP 应使用同一归档目录。设置、会话隔离和限制见 [包说明](README-PACKAGE.md)。
 

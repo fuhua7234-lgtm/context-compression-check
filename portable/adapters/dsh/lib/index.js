@@ -19,7 +19,7 @@ export function apply(ctx) {
     ctx.systemPrompt.context({
       name: 'dsh:context-archive',
       order: 60,
-      text: (context) => manager.textFor(context?.agent),
+      text: (context) => manager.textFor(context?.agent, { stableSnapshot: true }),
     })
   })
 }

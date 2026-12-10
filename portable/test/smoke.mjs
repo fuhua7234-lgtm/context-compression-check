@@ -366,12 +366,30 @@ try {
   await check('dsh-go · Info action, backend, per-session panel and turn notes', () => withRoot(at('dsh-go'), () => {
     const host = attachDshGoMock()
     const id = 'mobile-chat'
+    const other = 'other-mobile-chat'
+    const panel = host.panels.get('archive')
+    const visibleActions = (id) => host.panelState(id).children
+      .filter((item) => item.type === 'actions').flatMap((item) => item.items.map((action) => action.action))
+    assert.match(panel.view({}).children[0].text, /请先打开一个会话/)
+    assert.deepEqual(panel.view({ sessionId: id }).children, { $: 'data.children' })
+    assert.match(host.setArchive(undefined, true).toast, /请先打开一个会话/)
+    assert.deepEqual(visibleActions(id), ['enable'])
+    const manager = createManager({ root: process.env.CA_HOME })
     const notes = []
     const dispose = host.subscribeTail(id, (entry) => { notes.push(entry) })
     try {
-      assert.match(host.toggle(id).toast, /开启/)
+      host.event(id, { ...user('MOBILE_OLD_BEFORE_OPT_IN'), seq: 6 })
+      assert.equal(host.openArchive(id).open, 'panel:archive')
+      assert.equal(host.openArchive(id).open, 'panel:archive')
+      assert.match(host.panelState(id).statusText, /关闭/)
+      assert.equal(manager.isEnabled(id), false)
+      assert.equal(existsSync(manager.directory(id)), false)
+      assert.match(host.setArchive(id, true).toast, /开启/)
+      assert.match(host.setArchive(id, true).toast, /开启/)
       assert.match(host.panelState(id).statusText, /开启/)
-      assert.match(host.panelState('other-mobile-chat').statusText, /关闭/)
+      assert.deepEqual(visibleActions(id), ['disable'])
+      assert.equal(host.openArchive(other).open, 'panel:archive')
+      assert.match(host.panelState(other).statusText, /关闭/)
       host.event(id, { type: 'turn/start', seq: 10, data: { turn: 1 } })
       host.event(id, { ...user('DSH_GO_CURRENT_MARKER'), seq: 11 })
       host.event(id, { type: 'turn/end', seq: 12, data: { turn: 1, reason: { kind: 'completed' } } })
@@ -379,10 +397,53 @@ try {
       assert.match(host.digest(id), /DSH_GO_CURRENT_MARKER/)
       assert.match(host.panelState(id).countText, /1/)
       assert.ok(notes.some((state) => state?.[1]?.text.includes('开')), 'At least one enabled tail-note reaches the subscription')
-      assert.match(host.toggle(id).toast, /关闭/)
+      const journal = read(manager.directory(id), 'journal.md')
+      assert.doesNotMatch(journal, /MOBILE_OLD_BEFORE_OPT_IN/)
+      assert.match(host.setArchive(id, false).toast, /关闭/)
+      assert.match(host.setArchive(id, false).toast, /关闭/)
+      assert.equal(host.openArchive(id).open, 'panel:archive')
+      assert.deepEqual(visibleActions(id), ['enable'])
+      host.event(id, { ...user('MOBILE_AFTER_PAUSE'), seq: 14 })
       assert.equal(host.digest(id), '')
+      assert.equal(read(manager.directory(id), 'journal.md'), journal)
+      assert.equal(manager.isEnabled(other), false)
     } finally { if (typeof dispose === 'function') dispose() }
   }))
+
+  await check('DSH · automatic history stays stable until confirmed compaction, with recent evidence available on demand', async () => {
+    const root = at('dsh-snapshots')
+    const host = withRoot(root, attachDshGoMock)
+    const id = 'book-one'
+    const manager = createManager({ root })
+    host.setArchive(id, true)
+    host.event(id, user('长篇小说设定：开篇写回到松林，稳定保留人物和故事地点。'))
+    host.event(id, assistant('长篇小说里，松林门口有一盏银灯 CEDAR-4139。'))
+    assert.equal(host.digest(id), '')
+    host.event(id, completion('novel-1'))
+    const firstSnapshot = host.digest(id)
+    assert.match(firstSnapshot, /CEDAR-4139/)
+
+    const recent = '长篇小说松林剧情补充：门口的银灯里藏着线索 NOVEL-7462。'
+    host.event(id, user(recent))
+    assert.equal(host.digest(id), firstSnapshot)
+    assert.match(digest(manager, id), /NOVEL-7462/)
+    host.event(id, completion('novel-2'))
+    assert.match(host.digest(id), /NOVEL-7462/)
+    for (let i = 3; i <= 5; i++) host.event(id, completion('novel-' + i))
+
+    const afterProfile = host.digest(id)
+    assert.ok(manager.stateById(id).profileReady)
+    assert.match(afterProfile, /长篇小说松林剧情补充/)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    assert.equal(host.digest(id), afterProfile)
+    const restarted = withRoot(root, attachDshMock)
+    assert.equal(restarted.digest(id), afterProfile)
+    manager.setRuleById(id, 'novel-length', '每轮续写约八百字，沿用既定人物设定。')
+    assert.ok(host.digest(id).startsWith(manager.ruleContextFor(id)))
+    host.setArchive(id, false)
+    assert.equal(host.digest(id), '')
+  })
+
 
   await check('Codex · lifecycle hooks, deduplicated completion and re-enable boundary', () => {
     const root = at('codex')

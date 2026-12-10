@@ -181,6 +181,7 @@ export function createManager({ root, configPath } = {}) {
       journalBytes: 0, journalPart: 0, recordsBytes: 0, recordsStartSeq: null, rules: [], notes: [],
       topicWrite: null, topicSkipEpoch: '',
       profile: null, memoryHash: '', profileHash: '', profileThroughSeq: -1, manualMemoryExcerpt: '',
+      snapshotExcerpts: { users: [], assistant: [] },
       drift: {
         pending: false, score: 0, coverage: 0, lowStreak: 0, askedAt: 0, newTerms: [], cooldownUntil: 0,
         candidateStartSeq: null, candidateGoal: '', candidateTerms: [], candidateExcluded: [],
@@ -324,6 +325,12 @@ export function createManager({ root, configPath } = {}) {
   function inPrimaryTopic(st, item) {
     if (item.seq < (st.primaryTopicStartSeq ?? 0)) return false
     return !st.primaryTopicExcluded.some(({ start, end }) => item.seq >= start && (end === null || item.seq <= end))
+  }
+
+  function recentPrimaryExcerpts(st, afterSeq = -1) {
+    const recent = (items, count) => items.filter((item) => item.seq > afterSeq && inPrimaryTopic(st, item))
+      .slice(-count).reverse()
+    return { users: recent(st.users, 4), assistant: recent(st.assistant, 2) }
   }
 
   function profileUpdate(st, facts, resetTopic = false) {
@@ -654,6 +661,7 @@ export function createManager({ root, configPath } = {}) {
     // Read the committed facts before adding the staged fact bytes.
     if (shouldProfile || fact) facts = factsFor(st, fact)
     if (shouldProfile) mirrors = profileUpdate(st, facts)
+    if (success) st.snapshotExcerpts = recentPrimaryExcerpts(st)
     if (fact) {
       const text = JSON.stringify(fact) + '\n'
       appends.push({ file: 'facts.jsonl', offset: st.factsBytes, text })
@@ -725,7 +733,9 @@ export function createManager({ root, configPath } = {}) {
     return edited
   }
 
-  function historyDigest(st, editedMemory = memoryOverride(st), holdTopic = Boolean(st.topicWrite)) {
+  function historyDigest(st, {
+    editedMemory = memoryOverride(st), holdTopic = Boolean(st.topicWrite), stableSnapshot = false,
+  } = {}) {
     const heading = '【上下文存档 · 历史参考】\n目录 ' + st.dir
     const lines = [heading]
     if (st.drift.pending && !holdTopic) lines.push(TOPIC_NOTICE)
@@ -738,18 +748,21 @@ export function createManager({ root, configPath } = {}) {
         const edited = JSON.parse(raw)
         if (edited?.v === 1) profile = edited
       }
-      lines.push(buildMemory(profile, [], { maxChars: Math.max(400, config.maxMemoryChars - 950), folder: st.dir }))
+      lines.push(buildMemory(profile, [], {
+        maxChars: Math.max(400, config.maxMemoryChars - 950), folder: st.dir, includeTimestamp: !stableSnapshot,
+      }))
     } else {
       lines.push('已确认压缩 ' + st.compressions + ' 次；记录手工检查点 ' + st.checkpoints + ' 次。')
       const goal = contextExcerpt(st.firstGoal)
       if (goal) lines.push('归档中首条目标摘录 ' + quoteExcerpt(goal, 120))
     }
-    const recent = (items, n) => items.filter((item) => item.seq > st.profileThroughSeq && inPrimaryTopic(st, item)).slice(-n).reverse()
-    const recentUsers = recent(st.users, 4)
-    const recentAssistant = recent(st.assistant, 2)
+    // Native runtime reminders compare exact text. Use excerpts captured at a
+    // compaction or profile rebuild, while explicit reads can show newer ones.
+    const { users, assistant } = stableSnapshot ? st.snapshotExcerpts : recentPrimaryExcerpts(st, st.profileThroughSeq)
+    const render = (entry, role) => inPrimaryTopic(st, entry) ? historicalLine(entry, role) : ''
     const recentLines = [
-      ...recentUsers.map((entry) => historicalLine(entry, '用户')),
-      ...recentAssistant.map((entry) => historicalLine(entry, '助手')),
+      ...users.map((entry) => render(entry, '用户')),
+      ...assistant.map((entry) => render(entry, '助手')),
     ].filter(Boolean)
     // Put recent evidence before the larger profile so the cap cannot hide it.
     if (recentLines.length) lines.splice(1, 0, '最近消息历史摘录\n' + recentLines.join('\n'))
@@ -771,8 +784,9 @@ export function createManager({ root, configPath } = {}) {
       '【新话题写入待确认】尚未写入这条消息。',
       '当前会话 ID ' + sessionLabel + '；写入请求 ID ' + pending.id + '。',
       '请先询问用户写入这条消息还是跳过。此决定只影响归档写入。',
-    ].join('\n') : ''
-    return withRules(st.rules, historical ? historyDigest(st, memoryOverride(st), Boolean(pending)) : '', notice)
+    ].join('\n') : (opts.stableSnapshot && st.drift.pending ? TOPIC_NOTICE : '')
+    const history = historical ? historyDigest(st, { holdTopic: Boolean(notice), stableSnapshot: opts.stableSnapshot }) : ''
+    return withRules(st.rules, history, notice)
   }
 
   function rulesById(value) {
@@ -825,7 +839,7 @@ export function createManager({ root, configPath } = {}) {
       const mirrors = { writeRules: isRule, writeNotes: !isRule }
       if (isRule) {
         st.manualMemoryExcerpt = clip(memoryOverride(st), 1000)
-        const history = st.events || st.manualMemoryExcerpt ? historyDigest(st, st.manualMemoryExcerpt) : ''
+        const history = st.events || st.manualMemoryExcerpt ? historyDigest(st, { editedMemory: st.manualMemoryExcerpt }) : ''
         mirrors.memory = recordSavedMemory(st, withRules(entries, history))
       }
       st[field] = entries
@@ -903,6 +917,7 @@ export function createManager({ root, configPath } = {}) {
       }
       const facts = factsFor(st)
       const mirrors = driftAction === 'keep' ? {} : profileUpdate(st, facts, driftAction === 'update')
+      if (driftAction !== 'keep') st.snapshotExcerpts = recentPrimaryExcerpts(st)
       const appends = []
       if (driftAction) {
         const journal = '\n## ' + stamp() + ' · 用户确认处理主题偏移：' + driftAction + '\n'

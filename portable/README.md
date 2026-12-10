@@ -61,9 +61,9 @@ node bin/ca.mjs note-set --session ID --id follow-up --text "跟进导出验证"
 
 ## 校验小说正文
 
-对话续航可按当前会话已确认的 `novel-word-count` 规则计算候选小说正文的汉字数。保存规则示例为「本会话每轮续写的小说正文写 300–400 个中文汉字。」规则变更使用上面的预览与确认流程。
+对话续航按当前会话已确认的 `novel-word-count` 规则核对候选小说正文。规则文本可写 `本会话每轮续写的小说正文写 <下限>–<上限> 个中文汉字。`，将占位符换成用户为这个会话选定的整数。规则变更使用上面的预览与确认流程。没有适用规则时按当前请求正常续写，无需调用验字工具。
 
-- MCP 使用 `context_archive_check_prose`，传入真实会话 ID `session` 和独立的最终正文候选 `text`，返回 `hanCount`、`min`、`max` 和 `pass`。校验为只读。
+- MCP 使用 `context_archive_check_prose`，传入真实会话 ID `session` 和独立的最终正文候选 `text`，返回 `hanCount`、`min`、`max` 和 `pass`。调用前须开启该会话的存档，并确认保存可识别的规则。校验为只读。规则只设下限时，`max` 为 `null`。
 - 终端可用 `node bin/ca.mjs prose-check --session ID --stdin`，通过 UTF-8 标准输入提供小说正文。结果仍需查看 `pass`。
 
 ## 查找与规则

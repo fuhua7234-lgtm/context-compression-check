@@ -480,15 +480,22 @@ try {
   })
 
 
-  await check('DSH · hide short fiction, retry once, deliver verified prose, and leave unrelated turns unchanged', async () => {
+  await check('DSH · verify fiction per session, hide short drafts, and leave unrelated turns unchanged', async () => {
     const root = at('guarded-fiction')
     const host = withRoot(root, attachDshGoMock)
     const m = createManager({ root })
     const id = 'fiction-guard'
-    const other = 'different-fiction'
-    m.setEnabled(id, true)
-    m.setEnabled(other, true)
-    m.setRuleById(id, 'novel-word-count', '本会话每轮续写的小说正文写 300–400 个中文汉字。')
+    const compactStory = 'short-fiction-guard'
+    const other = 'fiction-without-length-rule'
+    for (const sessionId of [id, compactStory, other]) m.setEnabled(sessionId, true)
+    m.setRuleById(id, 'novel-word-count', '本会话每轮续写的小说正文写 300–500 个中文汉字。')
+    m.setRuleById(compactStory, 'novel-word-count', '本会话每轮续写的小说正文写 80–120 个中文汉字。')
+    host.ctx.llm = { stream: () => assert.fail('Repairs should use the stream mock') }
+    assert.match(host.digest(id), /【DSH 正文验字已开启】.*直接给出300–500 个汉字/)
+    assert.doesNotMatch(host.digest(id), /80–120/)
+    assert.match(host.digest(compactStory), /【DSH 正文验字已开启】.*直接给出80–120 个汉字/)
+    assert.doesNotMatch(host.digest(compactStory), /300–500/)
+    assert.doesNotMatch(host.digest(other), /【DSH 正文验字已开启】/)
     const userMessage = (text) => ({ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text }] })
     const intro = '樵夫走到渡口，回过身来，向众人挥手。'
     const short = intro + '\n\n' + '江'.repeat(188 - (intro.match(/\p{Script=Han}/gu) ?? []).length) + '。'
@@ -520,7 +527,7 @@ try {
       repairs += 1
       assert.equal(options.sessionId, id)
       assert.equal(options.purpose, 'context-archive-prose-repair')
-      assert.match(options.messages.at(-1).content[0].text, /188/)
+      assert.match(options.messages.at(-1).content[0].text, /188.*300–500/)
       return response(repaired)()
     }
     const output = await collect(host.stream(request('拜拜 我们还会再见的'), response(short), repair))
@@ -535,6 +542,28 @@ try {
     assert.equal(visible(failed), '')
     assert.equal(failed.at(-1).reason.kind, 'error')
     assert.equal(failed.at(-1).reason.failure.code, 'CONTEXT_ARCHIVE_PROSE_LENGTH')
+
+    const atUpperBound = '云'.repeat(500)
+    const upperBoundOutput = await collect(host.stream(request('继续写下一段'), response(atUpperBound), repair))
+    assert.equal(visible(upperBoundOutput), atUpperBound)
+    assert.equal(repairs, 1)
+
+    const compactRequest = request('继续写下一段', { sessionId: compactStory })
+    const compactProse = '舟'.repeat(100)
+    let compactRepairs = 0
+    const compactRepair = (options) => {
+      compactRepairs += 1
+      assert.equal(options.sessionId, compactStory)
+      assert.equal(options.purpose, 'context-archive-prose-repair')
+      assert.match(options.messages.at(-1).content[0].text, /188.*80–120/)
+      return response(compactProse)()
+    }
+    const compactOutput = await collect(host.stream(compactRequest, response(short), compactRepair))
+    assert.equal(visible(compactOutput), compactProse)
+    assert.equal(compactOutput.at(-1).reason.kind, 'stop')
+    const compactAlreadyEnough = await collect(host.stream(compactRequest, response(compactProse), compactRepair))
+    assert.equal(visible(compactAlreadyEnough), compactProse)
+    assert.equal(compactRepairs, 1)
 
     for (const options of [
       request('确认'),

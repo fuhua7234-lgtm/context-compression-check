@@ -126,8 +126,11 @@ function repairOptions(options, text, count, bounds) {
 
 export function dshProseText(ctx, manager, agent) {
   const history = manager.textFor(agent, { stableSnapshot: true })
-  if (!history || typeof ctx.llm?.stream !== 'function' || !contextOf(manager, agent.session.id)) return history
-  return history + '\n\n【DSH 正文验字已开启】续写时直接给出小说正文，显示前由插件验字。'
+  if (!history || typeof ctx.llm?.stream !== 'function') return history
+  const context = contextOf(manager, agent.session.id)
+  if (!context) return history
+  return history + '\n\n【DSH 正文验字已开启】按本会话规则续写时，直接给出' +
+    targetText(context.bounds) + '的小说正文，显示前由插件验字。'
 }
 
 

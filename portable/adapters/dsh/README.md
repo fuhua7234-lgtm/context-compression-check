@@ -13,7 +13,7 @@ node /absolute/path/portable/bin/ca.mjs off --session ID
 
 ## 小说正文验字
 
-在支持 `llm/stream` 的 DSH 引擎中，已开启存档且确认了 `novel-word-count` 规则的会话，可以在显示前校验续写正文。超出范围时至多用一次重写；如果仍未通过，本轮显示实际字数提示。CLI/MCP 的只读验稿也可以单独使用。 [小说正文校验](../../../references/verified-fiction.md)
+在支持 `llm/stream` 的 DSH 引擎中，已开启存档且确认了 `novel-word-count` 规则的会话，可在显示前按用户为该会话选定并确认的范围校验小说续写。未设置规则的会话照常写作。超出范围时至多尝试一次重写。仍未通过时，本轮显示实际字数提示。CLI/MCP 的只读验稿也可以单独使用。 [小说正文校验](../../../references/verified-fiction.md)
 
 ## 在对话中确认写入
 

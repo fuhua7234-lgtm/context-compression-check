@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { createManager } from '../lib/core.js'
 import { readEvidence, searchEvidence } from '../lib/evidence.js'
+import { readFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 import {
   applyTopicWrite, changeEntry, confirmationPattern, entryIdPattern, messageEvent, messageRoles,
@@ -8,6 +9,7 @@ import {
 } from './operations.mjs'
 
 const archive = createManager()
+const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
 const PROTOCOL = '2024-11-05'
 const session = { type: 'string', pattern: '\\S', description: '当前宿主提供的会话 ID。' }
 const entryKey = { type: 'string', pattern: entryIdPattern }
@@ -194,7 +196,7 @@ async function handle(line) {
   if (!Object.hasOwn(request, 'id')) return
   const { id, method, params } = request
   if (method === 'initialize') {
-    return send(id, { result: { protocolVersion: PROTOCOL, capabilities: { tools: {} }, serverInfo: { name: 'context-archive', version: '0.6.0' } } })
+    return send(id, { result: { protocolVersion: PROTOCOL, capabilities: { tools: {} }, serverInfo: { name: 'context-archive', version } } })
   }
   if (method === 'ping') return send(id, { result: {} })
   if (method === 'tools/list') return send(id, { result: { tools: definitions } })

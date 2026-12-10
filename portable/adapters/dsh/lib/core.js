@@ -176,7 +176,7 @@ export function createManager({ root, configPath } = {}) {
       v: 2, sessionId: id, dir, cwd: '', commitId: null, createdAt: Date.now(), lastSeq: -1, events: 0,
       compressions: 0, legacyCompressions: 0, checkpoints: 0, lastCompressionAt: 0,
       gap: false, gateEpoch: '', truncated: false, firstGoal: '', firstGoalSeq: null, users: [], assistant: [],
-      primaryTopicStartSeq: null, primaryTopicGoal: '', primaryTopicExcluded: [],
+      primaryTopicStartSeq: null, primaryTopicGoal: '', primaryTopicExcluded: [], topicScopeTracking: true,
       tools: [], calls: [], recentIds: [], sourceCursors: [], compressionIds: [], factsBytes: 0,
       journalBytes: 0, journalPart: 0, recordsBytes: 0, recordsStartSeq: null, rules: [], notes: [],
       topicWrite: null, topicSkipEpoch: '',
@@ -208,6 +208,10 @@ export function createManager({ root, configPath } = {}) {
       }
     }
     if (st.drift.pending && !Number.isSafeInteger(st.drift.candidateStartSeq)) inferOldCandidate(st)
+    // Older archives held the whole tail from the outstanding candidate start.
+    if (!meta.topicScopeTracking && Number.isSafeInteger(st.drift.candidateStartSeq)) {
+      pushBounded(st.primaryTopicExcluded, { start: st.drift.candidateStartSeq, end: null }, FACT_KEEP)
+    }
     return st
   }
 
@@ -319,8 +323,7 @@ export function createManager({ root, configPath } = {}) {
 
   function inPrimaryTopic(st, item) {
     if (item.seq < (st.primaryTopicStartSeq ?? 0)) return false
-    if (st.drift.candidateStartSeq !== null && item.seq >= st.drift.candidateStartSeq) return false
-    return !st.primaryTopicExcluded.some(({ start, end }) => item.seq >= start && item.seq <= end)
+    return !st.primaryTopicExcluded.some(({ start, end }) => item.seq >= start && (end === null || item.seq <= end))
   }
 
   function profileUpdate(st, facts, resetTopic = false) {
@@ -363,11 +366,10 @@ export function createManager({ root, configPath } = {}) {
     st.drift.candidateTerms = words
   }
 
-  function excludeProvisionalTopic(st) {
-    const start = st.drift.candidateStartSeq
-    if (start !== null && start < st.lastSeq) {
-      pushBounded(st.primaryTopicExcluded, { start, end: st.lastSeq - 1 }, FACT_KEEP)
-    }
+  function trackTopicExclusion(ranges, seq, excluded) {
+    const previous = ranges.at(-1)
+    if (excluded && previous?.end !== null) pushBounded(ranges, { start: seq, end: null }, FACT_KEEP)
+    if (!excluded && previous?.end === null) previous.end = seq - 1
   }
 
   function inferOldCandidate(st) {
@@ -391,7 +393,10 @@ export function createManager({ root, configPath } = {}) {
 
   function noteDrift(st, text) {
     const drift = driftSignal(st, text)
-    if (!drift || st.compressions < config.profileThreshold || Date.now() < st.drift.cooldownUntil) return
+    if (!drift || st.compressions < config.profileThreshold) return
+    // Only main-topic switch reminders cool down. Keep filtering the summary.
+    trackTopicExclusion(st.primaryTopicExcluded, st.lastSeq, drift.low)
+    if (Date.now() < st.drift.cooldownUntil) return
     st.drift.score = Math.round(drift.score * 1000) / 1000
     st.drift.coverage = Math.round(drift.coverage * 1000) / 1000
     st.drift.newTerms = drift.newTerms
@@ -402,17 +407,11 @@ export function createManager({ root, configPath } = {}) {
       }
       const words = candidateWords(st, text)
       const belongsToCandidate = drift.low && words.some((term) => st.drift.candidateTerms.includes(term))
-      const otherTopic = st.drift.candidateExcluded.at(-1)
-      if (belongsToCandidate) {
-        if (otherTopic?.end === null) otherTopic.end = st.lastSeq - 1
-        st.drift.candidateTerms = mergeCandidateWords(st.drift.candidateTerms, words)
-      } else if (otherTopic?.end !== null) {
-        pushBounded(st.drift.candidateExcluded, { start: st.lastSeq, end: null }, FACT_KEEP)
-      }
+      trackTopicExclusion(st.drift.candidateExcluded, st.lastSeq, !belongsToCandidate)
+      if (belongsToCandidate) st.drift.candidateTerms = mergeCandidateWords(st.drift.candidateTerms, words)
       return
     }
     if (!drift.low) {
-      excludeProvisionalTopic(st)
       st.drift.lowStreak = 0
       st.drift.candidateStartSeq = null
       st.drift.candidateGoal = ''
@@ -421,7 +420,6 @@ export function createManager({ root, configPath } = {}) {
     }
     const words = candidateWords(st, text)
     if (st.drift.candidateStartSeq === null || !words.some((term) => st.drift.candidateTerms.includes(term))) {
-      excludeProvisionalTopic(st)
       beginCandidate(st, st.lastSeq, text, words)
       st.drift.lowStreak = 1
     } else {
@@ -891,9 +889,7 @@ export function createManager({ root, configPath } = {}) {
         }
         st.primaryTopicStartSeq = st.drift.candidateStartSeq
         st.primaryTopicGoal = st.drift.candidateGoal
-        st.primaryTopicExcluded = st.drift.candidateExcluded.map(({ start, end }) => ({ start, end: end ?? st.lastSeq }))
-      } else if (driftAction === 'keep' && Number.isSafeInteger(st.drift.candidateStartSeq)) {
-        pushBounded(st.primaryTopicExcluded, { start: st.drift.candidateStartSeq, end: st.lastSeq }, FACT_KEEP)
+        st.primaryTopicExcluded = st.drift.candidateExcluded
       }
       if (driftAction) {
         st.drift.pending = false

@@ -283,6 +283,34 @@ try {
     assert.doesNotMatch(archiveFile(m, other, 'memory.md'), /冰岛|机械臂/)
   })
 
+  await check('保留主主题时，冷却期只暂停切换提醒，主主题摘要仍按话题筛选', async () => {
+    const root = join(base, 'keep-summary')
+    const id = 'keep-summary'
+    const m = createManager({ root })
+    initialTopic(m, id)
+    moveToCandidate(m, id)
+    const currentDecision = original + ' 决定把本轮验收更新为 AMBER-8124。'
+    record(m, id, user(currentDecision))
+    assert.match(m.textFor({ session: { id } }), /AMBER-8124/)
+    assert.equal(m.driftById(id, 'keep').driftApplied, true)
+    const asideSeq = permitWrite(m, id, subsequent[2])
+    permitWrite(m, id, '决定安排冬季冰岛冰川旅行，核对徒步装备、盐水蓝湖和雪地租车。')
+    record(m, id, { type: 'assistant/message', data: { role: 'assistant', content: '冰岛旅游的住宿安排使用 ASIDE-9172。' } })
+    assert.equal(m.stateById(id).pending, false)
+    assert.equal(m.topicNoticeFor(id), '')
+
+    const restarted = createManager({ root })
+    const nextDecision = original + ' 决定增加第二阶段验收编号 JADE-2891。'
+    record(restarted, id, user(nextDecision))
+    simulatedCompactions(restarted, id, 6, 5)
+    const digest = restarted.textFor({ session: { id } })
+    assert.match(digest, /AMBER-8124/)
+    assert.match(digest, /JADE-2891/)
+    assert.doesNotMatch(digest, /冰岛|ASIDE-9172/)
+    const aside = await readEvidence(restarted.evidenceSource(id), { seq: asideSeq })
+    assert.equal(aside.record.text, subsequent[2])
+  })
+
   await check('Codex 和 Claude Code 在新消息触发待确认时立即提供提示', () => {
     for (const name of ['codex', 'claude-code']) {
       const root = join(base, 'prompt-' + name)

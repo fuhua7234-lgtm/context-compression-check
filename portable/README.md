@@ -59,6 +59,27 @@ node bin/ca.mjs note-set --session ID --id follow-up --text "跟进导出验证"
 
 `rule-set`、`rule-remove` 和 `note-remove` 也通过同一流程提交。删除预览列出将移除的条目。MCP 使用 `confirmation` 参数传入票据。对应工具为 `context_archive_rules`、`context_archive_rule_set`、`context_archive_rule_remove`、`context_archive_notes`、`context_archive_note_set` 和 `context_archive_note_remove`，均需明确提供 `session`。
 
+## 设置和校验硬性规则
+
+用户可直接说「给本会话加一条硬性规则，以后每次回复只输出合法 JSON」。助手核对当前会话与已有规则，选择或复用规则 ID，再向用户预览具体变更。得到明确确认后，使用同一组参数和预览票据正式提交。
+
+```sh
+node bin/ca.mjs rule-set --session ID --id reply-format --hard --text "每次回复只输出合法 JSON。"
+node bin/ca.mjs rule-set --session ID --id reply-format --hard --text "每次回复只输出合法 JSON。" --confirm TICKET
+```
+
+MCP 的 `context_archive_rule_set` 使用 `hard: true` 标为硬性，`hard: false` 改为普通。CLI 对应为 `--hard` 和 `--soft`。更新同一 ID 时，省略类型参数会保留原类型。普通规则仍提供给助手作为回复要求。
+
+- `context_archive_check_reply` 接收准确的 `session` 和拟发送的最终文本 `text`。CLI 用 `node bin/ca.mjs reply-check --session ID --stdin`，从 UTF-8 标准输入提供同一份文本。
+- 只读检查可验证合法 JSON、指定必含或禁用的字串等清晰的文字条件。在已开启归档的会话中，每条结果标为通过 `pass`、未通过 `fail` 或待复核 `review`。请按最新的最终文本核对这些规则后再发送。支持自动复核的 DSH 会话由宿主检查。 [硬性规则与校验](../references/hard-rules.md)
+
+## 校验小说正文
+
+对话续航按当前会话已确认的 `novel-word-count` 规则核对候选小说正文。规则文本可写 `本会话每轮续写的小说正文写 <下限>–<上限> 个中文汉字。`，将占位符换成用户为这个会话选定的整数。规则变更使用上面的预览与确认流程。没有适用规则时按当前请求正常续写，无需调用验字工具。
+
+- MCP 使用 `context_archive_check_prose`，传入真实会话 ID `session` 和独立的最终正文候选 `text`，返回 `hanCount`、`min`、`max` 和 `pass`。调用前须开启该会话的存档，并确认保存可识别的规则。校验为只读。规则只设下限时，`max` 为 `null`。
+- 终端可用 `node bin/ca.mjs prose-check --session ID --stdin`，通过 UTF-8 标准输入提供小说正文。结果仍需查看 `pass`。
+
 ## 查找与规则
 
 - `search --session ID --query TEXT` 可配 `--mode exact`、`--role user|assistant|tool`、`--order earliest|latest|relevance`、`--before-seq`、`--after-seq` 和 `--limit`。先看命中的消息编号、角色和出处，再定位正文。首条或末条可以省略查询词，值本身以短横线开头时可用等号写法。

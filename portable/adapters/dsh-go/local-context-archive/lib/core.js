@@ -59,10 +59,20 @@ function ruleTextOf(value) {
   return text
 }
 
+function storedEntries(entries, allowHard = false) {
+  if (!Array.isArray(entries)) return []
+  return entries.filter((entry) => typeof entry?.id === 'string' && typeof entry.text === 'string')
+    .map(({ id, text, hard }) => allowHard && hard === true ? { id, text, hard: true } : { id, text })
+}
+
 function formatRules(rules) {
   if (!rules.length) return ''
   const header = '# 本会话长期规则\n由用户明确保存，只在本会话适用。当前用户指示可以更新这些规则。'
-  return header + '\n\n' + rules.map(({ id, text }) => '[' + id + ']\n' + text).join('\n\n')
+  const hardGuide = rules.some(({ hard }) => hard === true)
+    ? '\n适用的每轮交付前，逐项核对标为「硬性」的规则。发现不符合时先修正，无法满足时明确说明。'
+    : ''
+  return header + hardGuide + '\n\n' + rules.map(({ id, text, hard }) =>
+    '[' + id + ']' + (hard === true ? '【硬性】' : '') + '\n' + text).join('\n\n')
 }
 
 function stamp(value) {
@@ -178,9 +188,10 @@ export function createManager({ root, configPath } = {}) {
       gap: false, gateEpoch: '', truncated: false, firstGoal: '', firstGoalSeq: null, users: [], assistant: [],
       primaryTopicStartSeq: null, primaryTopicGoal: '', primaryTopicExcluded: [], topicScopeTracking: true,
       tools: [], calls: [], recentIds: [], sourceCursors: [], compressionIds: [], factsBytes: 0,
-      journalBytes: 0, journalPart: 0, recordsBytes: 0, recordsStartSeq: null, rules: [], notes: [],
+      journalBytes: 0, journalPart: 0, recordsBytes: 0, recordsStartSeq: null, rules: [], rulesRevision: 0, notes: [],
       topicWrite: null, topicSkipEpoch: '',
       profile: null, memoryHash: '', profileHash: '', profileThroughSeq: -1, manualMemoryExcerpt: '',
+      snapshotExcerpts: { users: [], assistant: [] },
       drift: {
         pending: false, score: 0, coverage: 0, lowStreak: 0, askedAt: 0, newTerms: [], cooldownUntil: 0,
         candidateStartSeq: null, candidateGoal: '', candidateTerms: [], candidateExcluded: [],
@@ -195,6 +206,9 @@ export function createManager({ root, configPath } = {}) {
     if (meta.v !== 2) throw new Error('Unknown archive metadata version')
     const defaults = freshState(id, dir)
     const st = { ...defaults, ...meta, dir, drift: { ...defaults.drift, ...meta.drift } }
+    st.rules = storedEntries(st.rules, true)
+    if (!Number.isSafeInteger(st.rulesRevision) || st.rulesRevision < 0) st.rulesRevision = 0
+    st.notes = storedEntries(st.notes)
     if (st.profile && !Number.isSafeInteger(st.primaryTopicStartSeq)) {
       if (st.profile.focusRecent === true) {
         // Old versions kept the selected label but did not record its start.
@@ -324,6 +338,12 @@ export function createManager({ root, configPath } = {}) {
   function inPrimaryTopic(st, item) {
     if (item.seq < (st.primaryTopicStartSeq ?? 0)) return false
     return !st.primaryTopicExcluded.some(({ start, end }) => item.seq >= start && (end === null || item.seq <= end))
+  }
+
+  function recentPrimaryExcerpts(st, afterSeq = -1) {
+    const recent = (items, count) => items.filter((item) => item.seq > afterSeq && inPrimaryTopic(st, item))
+      .slice(-count).reverse()
+    return { users: recent(st.users, 4), assistant: recent(st.assistant, 2) }
   }
 
   function profileUpdate(st, facts, resetTopic = false) {
@@ -654,6 +674,7 @@ export function createManager({ root, configPath } = {}) {
     // Read the committed facts before adding the staged fact bytes.
     if (shouldProfile || fact) facts = factsFor(st, fact)
     if (shouldProfile) mirrors = profileUpdate(st, facts)
+    if (success) st.snapshotExcerpts = recentPrimaryExcerpts(st)
     if (fact) {
       const text = JSON.stringify(fact) + '\n'
       appends.push({ file: 'facts.jsonl', offset: st.factsBytes, text })
@@ -725,7 +746,9 @@ export function createManager({ root, configPath } = {}) {
     return edited
   }
 
-  function historyDigest(st, editedMemory = memoryOverride(st), holdTopic = Boolean(st.topicWrite)) {
+  function historyDigest(st, {
+    editedMemory = memoryOverride(st), holdTopic = Boolean(st.topicWrite), stableSnapshot = false,
+  } = {}) {
     const heading = '【上下文存档 · 历史参考】\n目录 ' + st.dir
     const lines = [heading]
     if (st.drift.pending && !holdTopic) lines.push(TOPIC_NOTICE)
@@ -738,18 +761,21 @@ export function createManager({ root, configPath } = {}) {
         const edited = JSON.parse(raw)
         if (edited?.v === 1) profile = edited
       }
-      lines.push(buildMemory(profile, [], { maxChars: Math.max(400, config.maxMemoryChars - 950), folder: st.dir }))
+      lines.push(buildMemory(profile, [], {
+        maxChars: Math.max(400, config.maxMemoryChars - 950), folder: st.dir, includeTimestamp: !stableSnapshot,
+      }))
     } else {
       lines.push('已确认压缩 ' + st.compressions + ' 次；记录手工检查点 ' + st.checkpoints + ' 次。')
       const goal = contextExcerpt(st.firstGoal)
       if (goal) lines.push('归档中首条目标摘录 ' + quoteExcerpt(goal, 120))
     }
-    const recent = (items, n) => items.filter((item) => item.seq > st.profileThroughSeq && inPrimaryTopic(st, item)).slice(-n).reverse()
-    const recentUsers = recent(st.users, 4)
-    const recentAssistant = recent(st.assistant, 2)
+    // Native runtime reminders compare exact text. Use excerpts captured at a
+    // compaction or profile rebuild, while explicit reads can show newer ones.
+    const { users, assistant } = stableSnapshot ? st.snapshotExcerpts : recentPrimaryExcerpts(st, st.profileThroughSeq)
+    const render = (entry, role) => inPrimaryTopic(st, entry) ? historicalLine(entry, role) : ''
     const recentLines = [
-      ...recentUsers.map((entry) => historicalLine(entry, '用户')),
-      ...recentAssistant.map((entry) => historicalLine(entry, '助手')),
+      ...users.map((entry) => render(entry, '用户')),
+      ...assistant.map((entry) => render(entry, '助手')),
     ].filter(Boolean)
     // Put recent evidence before the larger profile so the cap cannot hide it.
     if (recentLines.length) lines.splice(1, 0, '最近消息历史摘录\n' + recentLines.join('\n'))
@@ -771,14 +797,19 @@ export function createManager({ root, configPath } = {}) {
       '【新话题写入待确认】尚未写入这条消息。',
       '当前会话 ID ' + sessionLabel + '；写入请求 ID ' + pending.id + '。',
       '请先询问用户写入这条消息还是跳过。此决定只影响归档写入。',
-    ].join('\n') : ''
-    return withRules(st.rules, historical ? historyDigest(st, memoryOverride(st), Boolean(pending)) : '', notice)
+    ].join('\n') : (opts.stableSnapshot && st.drift.pending ? TOPIC_NOTICE : '')
+    const history = historical ? historyDigest(st, { holdTopic: Boolean(notice), stableSnapshot: opts.stableSnapshot }) : ''
+    return withRules(st.rules, history, notice)
   }
 
-  function rulesById(value) {
+  function ruleSnapshotFor(value) {
     const id = idOf(value)
-    return loadState(id, locate(id)).rules
+    const st = loadState(id, locate(id))
+    return { rules: st.rules, revision: st.rulesRevision }
   }
+
+  function rulesById(value) { return ruleSnapshotFor(value).rules }
+  function rulesRevisionFor(value) { return ruleSnapshotFor(value).revision }
 
   function ruleContextFor(value) {
     const id = idOf(value)
@@ -791,10 +822,11 @@ export function createManager({ root, configPath } = {}) {
     return loadState(id, locate(id)).notes
   }
 
-  function mutateEntry(field, value, entryId, text, expected = {}) {
+  function mutateEntry(field, value, entryId, text, expected = {}, hard) {
     const id = idOf(value)
     const key = ruleIdOf(entryId)
     const isRule = field === 'rules'
+    if (hard !== undefined && typeof hard !== 'boolean') throw new Error('Hard rule must be a boolean')
     const gate = getSessionGate(id)
     if (!gate.enabled) throw new Error('Archive is disabled for this session')
     return withArchiveLock(rootDir, () => {
@@ -808,13 +840,24 @@ export function createManager({ root, configPath } = {}) {
       const st = loadState(id, existingDir)
       const entries = st[field].slice()
       const index = entries.findIndex((entry) => entry.id === key)
-      if (Object.hasOwn(expected, 'expected') && (entries[index]?.text ?? null) !== expected.expected) {
+      const previous = entries[index]
+      const wasHard = previous?.hard === true
+      if ((Object.hasOwn(expected, 'expected') && (previous?.text ?? null) !== expected.expected) ||
+          (Object.hasOwn(expected, 'hard') && wasHard !== expected.hard) ||
+          (isRule && Object.hasOwn(expected, 'revision') && st.rulesRevision !== expected.revision)) {
         throw new Error('Archive entry changed since confirmation was requested')
       }
-      if (index === -1 && text === undefined) return entries
-      if (text === undefined) entries.splice(index, 1)
-      else if (index === -1) entries.push({ id: key, text })
-      else entries[index] = { id: key, text }
+      if (text === undefined) {
+        if (index === -1) return entries
+        entries.splice(index, 1)
+      } else {
+        const isHard = isRule && (hard ?? wasHard)
+        if (isRule && previous?.text === text && wasHard === isHard) return entries
+        const entry = { id: key, text }
+        if (isHard) entry.hard = true
+        if (index === -1) entries.push(entry)
+        else entries[index] = entry
+      }
       if (text !== undefined && entries.length > RULE_COUNT_MAX) {
         throw new Error('Session ' + field + ' would exceed the limit of ' + RULE_COUNT_MAX + ' entries')
       }
@@ -824,8 +867,10 @@ export function createManager({ root, configPath } = {}) {
       st.dir = prepareDirectory(id)
       const mirrors = { writeRules: isRule, writeNotes: !isRule }
       if (isRule) {
+        if (st.rulesRevision >= Number.MAX_SAFE_INTEGER) throw new Error('Archive rules revision limit reached')
+        st.rulesRevision += 1
         st.manualMemoryExcerpt = clip(memoryOverride(st), 1000)
-        const history = st.events || st.manualMemoryExcerpt ? historyDigest(st, st.manualMemoryExcerpt) : ''
+        const history = st.events || st.manualMemoryExcerpt ? historyDigest(st, { editedMemory: st.manualMemoryExcerpt }) : ''
         mirrors.memory = recordSavedMemory(st, withRules(entries, history))
       }
       st[field] = entries
@@ -834,7 +879,7 @@ export function createManager({ root, configPath } = {}) {
     })
   }
 
-  function setRuleById(value, id, text, expected) { return mutateEntry('rules', value, id, ruleTextOf(text), expected) }
+  function setRuleById(value, id, text, expected, hard) { return mutateEntry('rules', value, id, ruleTextOf(text), expected, hard) }
   function removeRuleById(value, id, expected) { return mutateEntry('rules', value, id, undefined, expected) }
   function setNoteById(value, id, text, expected) { return mutateEntry('notes', value, id, ruleTextOf(text), expected) }
   function removeNoteById(value, id, expected) { return mutateEntry('notes', value, id, undefined, expected) }
@@ -903,6 +948,7 @@ export function createManager({ root, configPath } = {}) {
       }
       const facts = factsFor(st)
       const mirrors = driftAction === 'keep' ? {} : profileUpdate(st, facts, driftAction === 'update')
+      if (driftAction !== 'keep') st.snapshotExcerpts = recentPrimaryExcerpts(st)
       const appends = []
       if (driftAction) {
         const journal = '\n## ' + stamp() + ' · 用户确认处理主题偏移：' + driftAction + '\n'
@@ -933,7 +979,7 @@ export function createManager({ root, configPath } = {}) {
     root: rootDir, config,
     get sessionCount() { return sessions.size },
     getSessionGate, isEnabled, setEnabled, toggle, ingest, onEvent, textFor, stateFor, stateById,
-    rebuildById, driftById, refreshById, rulesById, setRuleById, removeRuleById, ruleContextFor,
+    rebuildById, driftById, refreshById, rulesById, ruleSnapshotFor, rulesRevisionFor, setRuleById, removeRuleById, ruleContextFor,
     notesById, setNoteById, removeNoteById, evidenceSource, topicNoticeFor, topicWritePendingFor, resolveTopicWrite,
     rebuild: (session) => session?.id ? rebuildById(session.id) : null,
     driftAction: (session, action) => session?.id ? driftById(session.id, action) : null,

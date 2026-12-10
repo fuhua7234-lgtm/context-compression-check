@@ -15,7 +15,7 @@
 - **确认压缩情况。** 分开报告宿主确认的压缩轮次、当前压缩块数和手工检查点。缺少证据时，说明哪些问题暂时无法核实。
 - **按会话保留本地资料。** 会话默认关闭。开启后自动记录当前主题的新事件，待确认的偏移消息先暂停写入。关闭即停止写入和摘要注入。归档查询使用明确的会话 ID。
 - **恢复关键细节。** 按关键词、原句、路径、角色或先后顺序查找，再按消息编号分页读回。旧版事实摘录会标明覆盖范围。
-- **保留本会话的长期规则。** 明确保存的规则写在本地，并放在摘要和恢复时注入内容的最前面。
+- **当前会话可以保存硬性规则。** 用自然语言指定语言、格式、交付要求或其他长期约束，预览并确认后只在当前会话生效，随摘要优先回填。
 - **在长会话中继续工作。** 同一个已开启会话默认累计五次宿主确认完成的压缩后，自动生成主题画像。话题偏移需经用户确认才会换主主题。
 
 ## 安装与使用
@@ -47,7 +47,7 @@ node portable/bin/ca.mjs digest --session SESSION_ID
 node portable/bin/ca.mjs off --session SESSION_ID
 ```
 
-自动写入需要先配置宿主适配器。dsh-go 可在会话信息中切换「存档开关（本会话）」，其他入口可用上面的 `on` 和 `off`。归档关闭期间停止记录和注入。以后用同一个会话 ID 重新开启，旧记录和规则仍在，新记录从重新开启时开始。需要继续任务时，用 `digest` 查摘要，或用下方的 `search` 和 `read` 核对原话。
+自动写入需要先配置宿主适配器。dsh-go 在「信息 → 查看本会话存档」打开状态面板，再按需要开启或关闭。其他入口可用上面的 `on` 和 `off`。归档关闭期间停止记录和注入。以后用同一个会话 ID 重新开启，旧记录和规则仍在，新记录从重新开启时开始。需要继续任务时，用 `digest` 查摘要，或用下方的 `search` 和 `read` 核对原话。
 
 MCP 服务入口是 `node portable/bin/mcp.mjs`。同一宿主的钩子、CLI 与 MCP 应使用同一归档目录。设置、会话隔离和限制见 [包说明](README-PACKAGE.md)。
 
@@ -57,14 +57,16 @@ MCP 服务入口是 `node portable/bin/mcp.mjs`。同一宿主的钩子、CLI �
 node portable/bin/ca.mjs search --session SESSION_ID --query "交付范围" --role user --order earliest
 node portable/bin/ca.mjs search --session SESSION_ID --query "D:/releases/manifest.json" --mode exact
 node portable/bin/ca.mjs read --session SESSION_ID --seq 42 --offset 0 --limit 800
-node portable/bin/ca.mjs rule-set --session SESSION_ID --id reply-language --text "本会话以后使用中文回复。"
+node portable/bin/ca.mjs rule-set --session SESSION_ID --id reply-format --hard --text "每次回复只输出合法 JSON。"
 node portable/bin/ca.mjs rules --session SESSION_ID --json
-node portable/bin/ca.mjs rule-remove --session SESSION_ID --id reply-language
+node portable/bin/ca.mjs rule-remove --session SESSION_ID --id reply-format
 ```
 
 搜索先缩小候选，读消息时核对角色、出处和是否有后续更正。归档只接受当前已开启的指定会话。模型可通过 MCP 的 `context_archive_search`、`context_archive_read` 和规则工具完成同样的操作。
 
-规则只在本会话生效。使用同一个规则 ID 更新已有规则，关闭归档后规则停止注入，重新开启时恢复。
+对助手说「给本会话加一条硬性规则，以后每次回复只输出合法 JSON」即可发起。也可规定只在做某类任务时严格使用指定格式，或要求验收结论明确区分已确认和待核查的结果。助手会预览适用会话、范围和内容，等你确认后才保存。你可以随时查、改或删。规则只在设置它的会话生效，关闭归档期间停止回填。 [硬性规则与校验](references/hard-rules.md)
+
+支持自动复核的 DSH 会话可在显示最终回复前核对硬性规则。固定格式和字串等明确条件可由程序验证，其他要求由模型结合当前回复复核。小说字数同样由用户为这个会话选择，已有的 `novel-word-count` 可继续使用。 [小说正文校验](references/verified-fiction.md)
 
 手动新增、修改或删除文件、笔记和规则时，先由用户提出请求，助手展示目标、变更内容和影响，再等待用户单独确认后执行。上面的规则写入和删除命令先返回预览。确认后，用同一组参数追加 `--confirm TICKET` 再执行。笔记和其他受支持的操作见 [便携工具说明](portable/README.md#手动文件规则和笔记)。
 
@@ -96,4 +98,4 @@ node dsh-go-plugin/test/sim-smart.mjs 10000
 
 ## English summary
 
-Context Continuity is an agent skill and opt-in local archive for long conversations, distributed as `context-compression-check`. It distinguishes confirmed compactions from archive checkpoints and recovers details with traceable message sources. It supports Codex, Claude Code, dsh-go, DSH Desktop/Web, and standalone CLI or MCP clients. Off-topic messages require consent before being written. Changing the primary topic in the same session archive requires a separate decision. See the [portable tool guide](portable/README.md), [test report](TEST-REPORT.md), and [MIT license](LICENSE).
+Context Continuity is an agent skill and opt-in local archive for long conversations, distributed as `context-compression-check`. It distinguishes confirmed compactions from archive checkpoints, recovers details with traceable message sources, and keeps confirmed hard rules scoped to one chat. It supports Codex, Claude Code, dsh-go, DSH Desktop/Web, and standalone CLI or MCP clients. Off-topic messages require consent before being written. Changing the primary topic in the same session archive requires a separate decision. See the [portable tool guide](portable/README.md), [test report](TEST-REPORT.md), and [MIT license](LICENSE).

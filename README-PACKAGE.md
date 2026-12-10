@@ -1,6 +1,6 @@
 # 对话续航 · Context Continuity
 
-面向编码、调研和多轮协作的本地会话归档与恢复工具。便携工具 0.6.1，dsh-go 插件 0.2.9。需要 Node.js 20 或更高版本，无第三方运行时依赖。
+面向编码、调研和多轮协作的本地会话归档与恢复工具。便携工具 0.6.2，dsh-go 插件 0.2.9。需要 Node.js 20 或更高版本，无第三方运行时依赖。
 
 ## 使用方式
 
@@ -12,7 +12,7 @@
 | Claude Code | 支持生命周期钩子的版本 | 提示提交时的规则和待确认提醒，压缩后摘要，MCP | [Claude Code 适配器](portable/adapters/claude-code/README.md) |
 | 其他 MCP 客户端或脚本 | 显式工具调用 | MCP 或 CLI | [通用协议](portable/adapters/generic/PROTOCOL.md) |
 
-[SKILL.md](SKILL.md) 可独立用作压缩检查入口。接入适配器并开启存档，才能把后续收到的事件保存下来。首次开启与暂停、重新开启和查回原文见 [快速使用](README.md#安装与使用)。
+Codex 与 Claude Code 的完整安装一次配置好 Skill、本地 MCP 和生命周期钩子。启用指定会话后，归档会保存接下来收到的事件。需要安装时，复制 [AI 安装提示词](INSTALL.md#复制给-ai-的安装提示词)。首次开启与暂停、重新开启和查回原文见 [快速使用](README.md#安装与使用)。
 
 ## 会话、存储和计数
 

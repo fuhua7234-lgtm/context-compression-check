@@ -20,15 +20,11 @@
 
 ## 安装与使用
 
-如果你想让 Codex 或 Claude Code 帮你安装，可以直接复制 [AI 安装提示词](INSTALL.md#复制给-ai-的安装提示词)。
+**一次下载，完整安装。** GitHub 发行版 ZIP 自带 Skill、本地 MCP 和自动归档钩子。推荐把 [AI 安装提示词](INSTALL.md#复制给-ai-的安装提示词) 发给本机的 Codex 或 Claude Code，也可以按 [手动安装说明](INSTALL.md#手动完整安装) 配置。安装完成后，归档仍按会话单独开启。
 
-将拿到的版本 ZIP 解压，保留完整目录。公开发行版可在 [GitHub Releases](https://github.com/fuhua7234-lgtm/context-compression-check/releases) 查看。核对版本后再使用下方命令。
+### 调用 Skill
 
-### 只使用 Skill 检查对话
-
-将完整的 `context-compression-check` 目录放进助手支持的 Skills 目录，保留 [SKILL.md](SKILL.md) 及其引用文件。Codex 的用户级目录为 `~/.agents/skills/`，Claude Code 的用户级目录为 `~/.claude/skills/`。项目级路径分别为 `.agents/skills/` 与 `.claude/skills/`。
-
-启动新会话后，可以请求「帮我确认这个会话压缩过几次，找回最早关于交付范围的要求」。助手会根据当前宿主和本地归档实际提供的证据作答。
+Codex 用 `$context-compression-check`，Claude Code 用 `/context-compression-check`。也可以说「帮我确认这个会话压缩过几次，找回最早关于交付范围的要求」。助手会按当前宿主和本地归档提供的证据回答。
 
 ### 开启、暂停和恢复本地归档
 
@@ -36,13 +32,13 @@
 
 | 平台 | 接入方式 |
 |---|---|
-| Codex | [合并生命周期钩子配置](portable/adapters/codex/README.md) |
-| Claude Code | [合并 Claude Code 设置示例](portable/adapters/claude-code/README.md) |
+| Codex | [配置 MCP 与生命周期钩子](portable/adapters/codex/README.md) |
+| Claude Code | [配置 MCP 与生命周期钩子](portable/adapters/claude-code/README.md) |
 | dsh-go | [安装插件，在当前会话开启归档](portable/adapters/dsh-go/README.md) |
 | DSH Desktop / Web | [安装 Cordis 适配器](portable/adapters/dsh/README.md) |
 | 其他助手或脚本 | [使用 MCP 或 CLI](portable/README.md) |
 
-在仓库根目录运行下面的命令，把 `SESSION_ID` 替换为宿主提供的实际会话 ID。用 `demo-chat` 可以测试全新的独立会话。
+在仓库根目录运行下面的命令，把 `SESSION_ID` 替换为宿主提供的实际会话 ID。`demo-chat` 可用于 CLI 合成测试。宿主钩子验证请使用客户端显示的真实测试会话 ID。
 
 ```sh
 node portable/bin/ca.mjs on --session SESSION_ID

@@ -1,23 +1,22 @@
 # Claude Code 适配
 
-自动归档适用于支持 `UserPromptSubmit`、`Stop`、`PreCompact`、`PostCompact` 和 `SessionStart` 的本地 Claude Code，需要 Node.js 20 或以上。只使用 Skill 时，按 [安装说明](../../../README.md#只使用-skill-检查对话) 放入完整的 Skill 目录即可。
+按 [安装说明](../../../INSTALL.md) 安装完整 Skill，再配置本地 Claude Code 的 MCP 和生命周期钩子。需要 Node.js 20 或以上，以及支持下列钩子事件的 Claude Code 版本。配置完成后，各会话的归档仍默认关闭。
 
-1. 将 [`settings.example.json`](settings.example.json) 中的钩子合并到 `~/.claude/settings.json` 或项目的 `.claude/settings.json`。用安装目录中 `portable` 的绝对路径替换示例路径，保留引号与已有配置。打开 Claude Code，用 `/hooks` 核对这五个事件的命令与来源。
-2. 打开单独的测试会话，用宿主提供的实际会话 ID 执行 `node "/实际路径/portable/bin/ca.mjs" on --session ID`。CLI 也支持用 `claude --session-id "新生成的 UUID"` 启动一个已知 ID 的测试会话。
-3. 在测试会话发送一条合成文本，随后用同一 ID 运行 `status --session ID --json` 并用 `search --session ID --query "测试文本"` 核对记录。测试结束后调用 `off --session ID`。正式使用时，只为你选定的会话开启。
+1. 将 [`settings.example.json`](settings.example.json) 里的钩子合并到用户级 `~/.claude/settings.json`。用已安装目录中 `portable` 的绝对路径替换示例路径，保留引号与已有配置。每条钩子命令只注册一次。
+2. 登记用户级本地 MCP。先用 `claude mcp get context_archive` 查看已有同名条目。存在时核对其启动命令和路径，保留其他 MCP 设置。首次登记时使用下面的命令并替换绝对路径。
+
+   ```sh
+   claude mcp add --transport stdio --scope user context_archive -- node "/absolute/path/portable/bin/mcp.mjs"
+   claude mcp get context_archive
+   ```
+
+3. 重新打开 Claude Code，用 `/hooks` 核对这五个事件的命令和来源，用 `/mcp` 确认 `context_archive` 已连接。
+4. 要验证自动归档，在你授权开启的独立测试会话中使用宿主提供的实际会话 ID。也可用 `claude --session-id "新生成的 UUID"` 启动已知 ID 的测试会话。通过 `context_archive_toggle` 开启该会话，发送一条合成文本，再用 `context_archive_status` 和 `context_archive_search` 核对消息。测试结束关闭该会话的归档。
+5. 也可以在终端通过 `node "/实际路径/portable/bin/ca.mjs"` 使用 `on`、`status`、`search` 和 `off`，每次传入 `--session ID`。用 `status --session ID --json` 查看状态，用 `search --session ID --query "测试文本"` 查找消息。
 
 `UserPromptSubmit` 记录当轮输入，同时提供已保存规则和待确认提醒。宿主若提供回复文本，`Stop` 记录对应回复。配对的 `PreCompact` 和 `PostCompact` 记录成功压缩，`SessionStart` 的 `compact` 事件按需注入归档摘要。
 
-## 在对话中使用 MCP
-
-配置钩子后可用 CLI 查记录、确认新话题写入或切换主主题。希望由助手在对话中调用这些操作时，可以另行登记本地 MCP。以用户级配置为例，替换下方的绝对路径。
-
-```sh
-claude mcp add --transport stdio --scope user context_archive -- node "/absolute/path/portable/bin/mcp.mjs"
-claude mcp get context_archive
-```
-
-重新打开 Claude Code 后，也可用 `/mcp` 检查状态。钩子、CLI 和 MCP 都要使用相同的归档根。自定义 `CA_HOME` 时，在启动 Claude Code 和运行独立 CLI 的环境里使用同一个值。
+钩子、MCP 和 CLI 都使用同一个归档根。自定义 `CA_HOME` 或 `DSH_HOME` 时，请从启动 Claude Code 和运行独立 CLI 的环境统一配置。
 
 遇到偏移话题时单独确认该条消息是否写入，满足条件后另行确认是否切换主主题。[CLI 和 MCP 操作](../../README.md#主题偏移)
 

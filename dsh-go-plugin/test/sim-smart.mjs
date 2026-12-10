@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { createManager } from '../lib/core.js'
+import { readEvidence, searchEvidence } from '../../portable/lib/evidence.js'
 import { attachDshGoMock } from '../../portable/test/host-mocks.mjs'
 
 const rounds = Number(process.argv[2] || process.env.N || 10_000)
@@ -45,6 +46,8 @@ try {
   assert.match(actionResult.toast, /开启/)
   const manager = createManager({ root: base })
   assert.equal(manager.stateById(id).enabled, true)
+  const standingRule = '本会话的正式答复至少 300 字。'
+  manager.setRuleById(id, 'answer-minimum', standingRule)
   sample(0)
   const checkpointRounds = new Set([1, 4, 5, 100, 1_000, 2_500, 5_000, 7_500, rounds])
   const startTime = performance.now()
@@ -62,14 +65,19 @@ try {
     '目标是可复现地处理每一轮上下文压缩。',
     '本轮检查压缩前后的操作记录和必要约束。',
   ]
+  function benchmarkText(round) {
+    return '上下文压缩归档验收，核对长期规则、工具证据、概要和原文。第 ' + round + ' 轮。' +
+      workload[round % workload.length]
+  }
   for (let round = 1; round <= rounds; round++) {
     emit('user/message', { role: 'user', content: [{ type: 'text', text:
-      '第 ' + round + ' 轮。' + workload[round % workload.length] }] })
+      benchmarkText(round) }] })
     emit('tool/call', { name: 'compress', callId: 'round-' + round, arguments: '{}' })
     emit('tool/result', { message: { role: 'tool', toolCallId: 'round-' + round, isError: false, content: [] } })
 
     if (checkpointRounds.has(round)) {
       const state = manager.stateById(id)
+      assert.equal(state.topicWritePending, null, 'Single-topic workload does not require topic write consent')
       assert.equal(state.compressions, round, 'Confirmed compression count at round ' + round)
       assert.equal(state.profileReady, round >= 5, 'Profile appears at fifth confirmed compression')
       if (round === 4) beforeProfile = state.profileReady
@@ -91,6 +99,21 @@ try {
   assert.equal(restart.stateById(id).compressions, rounds)
   const digest = restart.textFor({ session: { id } }, { allowInitial: true })
   assert.ok(digest.length > 0, 'Summary persisted after reopening')
+  const ruleBlock = restart.ruleContextFor(id)
+  assert.ok(ruleBlock.includes(standingRule))
+  assert.ok(digest.startsWith(ruleBlock), 'The live rule leads the restored summary')
+  assert.ok(readFileSync(join(folder, 'memory.md'), 'utf8').startsWith(ruleBlock))
+  const source = restart.evidenceSource(id)
+  const lookupStart = performance.now()
+  const first = await searchEvidence(source, { query: '第 1 轮。', role: 'user', mode: 'exact', limit: 1 })
+  const firstOriginal = await readEvidence(source, { seq: first.hits[0]?.seq })
+  const latest = await searchEvidence(source, { query: '第 ' + rounds + ' 轮。', role: 'user', mode: 'exact', limit: 1 })
+  const latestOriginal = await readEvidence(source, { seq: latest.hits[0]?.seq })
+  const firstAndLatestLookupMs = Math.round(performance.now() - lookupStart)
+  assert.equal(firstOriginal.record.evidence, 'original')
+  assert.equal(latestOriginal.record.evidence, 'original')
+  assert.equal(firstOriginal.record.text, benchmarkText(1))
+  assert.equal(latestOriginal.record.text, benchmarkText(rounds))
   const activeJournal = readFileSync(join(folder, 'journal.md'), 'utf8')
   assert.ok(activeJournal.includes('第 ' + rounds + ' 轮'), 'Last user event is in the archive')
   assert.ok(host.panelState(id).countText.includes(String(rounds)), 'Panel reports the confirmed count')
@@ -109,6 +132,10 @@ try {
     reopenedCompressions: restart.stateById(id).compressions,
     visibleDshGoPanelCount: host.panelState(id).countText,
     archivedLastMessage: true,
+    earliestRecordRecoveredAfterReopen: firstOriginal.record.seq,
+    latestRecordRecoveredAfterReopen: latestOriginal.record.seq,
+    priorityRuleSurvived: true,
+    firstAndLatestLookupMs,
     elapsedMs,
     eventsPerSecond: Math.round(seq / (elapsedMs / 1_000)),
     archiveBytes: files.reduce((total, entry) => total + entry.bytes, 0),

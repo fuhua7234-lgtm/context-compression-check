@@ -1,7 +1,14 @@
+import { createHash } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createManager } from '../lib/core.js'
+
+export const messageRoles = Object.freeze(['user', 'assistant', 'tool'])
+export const entryIdPattern = '^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$'
+export const confirmationPattern = '^[a-f0-9]{64}$'
+const entryId = new RegExp(entryIdPattern)
+const confirmationId = new RegExp(confirmationPattern)
 
 export function requireSession(value = process.env.CA_SESSION_ID) {
   if (typeof value !== 'string' || !value.trim()) throw new Error('需要明确的会话 ID。')
@@ -9,10 +16,77 @@ export function requireSession(value = process.env.CA_SESSION_ID) {
 }
 
 export function messageEvent(role, text, source) {
-  if (!['user', 'assistant', 'tool'].includes(role)) throw new Error('role 必须是 user、assistant 或 tool。')
+  if (!messageRoles.includes(role)) throw new Error('role 必须是 user、assistant 或 tool。')
   if (typeof text !== 'string' || !text.trim()) throw new Error('需要非空的文本。')
   const type = { user: 'user/message', assistant: 'assistant/message', tool: 'tool/result' }[role]
   return { type, source, data: { role, content: text } }
+}
+
+export function changeEntry(manager, { session, collection, mode, id, text, confirmation }) {
+  if (typeof id !== 'string' || !entryId.test(id)) {
+    throw new Error('记录 ID 使用 1 至 64 个 ASCII 字母、数字、点、下划线或短横线，首字符为字母或数字。')
+  }
+  if (mode === 'remove' && text !== undefined) throw new Error('删除记录时请省略文本。')
+  const after = mode === 'set' && typeof text === 'string' ? text.replace(/\r\n?/g, '\n') : null
+  if (mode === 'set' && (!after?.trim() || after.length > 1200 ||
+      /[\u0000-\u0008\u000b-\u001f\u007f]/.test(after) || Buffer.from(after).toString('utf8') !== after)) {
+    throw new Error('需要有效的非空文本，最多 1200 个 UTF-16 代码单元。')
+  }
+  const gate = manager.getSessionGate(session)
+  if (!gate.enabled) throw new Error('请先开启本会话的存档。')
+  const items = collection === 'rule' ? manager.rulesById(session) : manager.notesById(session)
+  const before = items.find((item) => item.id === id)?.text ?? null
+  if (before === after) {
+    throw new Error(mode === 'remove' ? '找不到指定记录。' : '记录已是拟议内容。')
+  }
+  const operation = mode === 'remove' ? 'delete' : (before === null ? 'add' : 'edit')
+  const proposal = { session, collection, operation, id, before, after }
+  const current = manager.getSessionGate(session)
+  if (!current.enabled || current.epoch !== gate.epoch) throw new Error('会话存档状态已变化。请重新预览。')
+  const ticket = createHash('sha256')
+    .update(JSON.stringify(['manual-change-v1', manager.root, gate.epoch, proposal]))
+    .digest('hex')
+  if (confirmation === undefined) {
+    return {
+      ...proposal,
+      pendingConfirmation: true,
+      confirmation: ticket,
+      message: '请展示这次变更的前后内容。收到用户明确同意后再用本确认码提交。',
+    }
+  }
+  if (typeof confirmation !== 'string' || !confirmationId.test(confirmation) || confirmation !== ticket) {
+    throw new Error('确认码与本次变更不匹配。请重新预览并等待用户确认。')
+  }
+  const expected = { expected: before, epoch: gate.epoch }
+  const result = collection === 'rule'
+    ? (mode === 'remove' ? manager.removeRuleById(session, id, expected) : manager.setRuleById(session, id, after, expected))
+    : (mode === 'remove' ? manager.removeNoteById(session, id, expected) : manager.setNoteById(session, id, after, expected))
+  return { ...proposal, pendingConfirmation: false, applied: true, items: result }
+}
+
+export function applyTopicWrite(manager, session, request, action, text) {
+  if (typeof request !== 'string' || !request.trim()) throw new Error('需要待确认写入的请求 ID。')
+  if (!['write', 'skip'].includes(action)) throw new Error('action 必须是 write 或 skip。')
+  if (action === 'write' && (typeof text !== 'string' || !text.trim())) {
+    throw new Error('批准写入时需要用户原始内容。')
+  }
+  if (action === 'skip' && text !== undefined) throw new Error('跳过写入时请省略文本。')
+  const result = manager.resolveTopicWrite(session, request, action, text)
+  if (!result?.topicWriteApplied) throw new Error('写入选择未生效。请重新查看待确认请求。')
+  const topicSwitchNotice = manager.topicNoticeFor(session)
+  return topicSwitchNotice ? { ...result, topicSwitchNotice } : result
+}
+
+export async function usingCurrentEvidence(manager, session, operation, options) {
+  const source = manager.evidenceSource(session)
+  const result = await operation(source, options)
+  if (source.enabled) {
+    const current = manager.getSessionGate(session)
+    if (!current.enabled || current.epoch !== source.epoch) {
+      throw new Error('检索期间会话存档状态已改变，请重新查询。')
+    }
+  }
+  return result
 }
 
 export function simulation(n) {

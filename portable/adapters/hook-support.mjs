@@ -32,6 +32,15 @@ function eventIdentity(input, name) {
   return ''
 }
 
+function topicWriteNotice({ id }) {
+  return [
+    '# 新话题写入待确认',
+    '询问用户是否愿意把这条新话题内容写入当前会话的本地归档，并等待明确答复。',
+    '请求 ID ' + id + '。得到同意后以 write 提交该条用户原始内容，选择不保存时以 skip 关闭本请求。',
+    '主要主题照旧。切换主要主题需要另一次明确确认。',
+  ].join('\n')
+}
+
 export function archiveHook(source, input) {
   const session = input?.session_id
   const name = input?.hook_event_name
@@ -78,11 +87,21 @@ export function archiveHook(source, input) {
       epoch: gate.epoch,
       data: { role: 'user', content: input.prompt },
     })
-    if (result.recorded) {
+    const held = result.reason === 'topic-write-pending'
+    if (result.recorded || held) {
       mkdirSync(folder, { recursive: true, mode: 0o700 })
-      writeMarker(path, { token, hostId, turnId: input.turn_id, epoch: gate.epoch })
+      writeMarker(path, { token, hostId, turnId: input.turn_id, epoch: gate.epoch, replySuppressed: held })
     }
-    return undefined
+    if (!result.recorded && !held && result.reason !== 'duplicate') return undefined
+    const writePending = archive.topicWritePendingFor(session)
+    const notice = writePending ? topicWriteNotice(writePending) : archive.topicNoticeFor(session)
+    const additionalContext = [archive.ruleContextFor(session), notice]
+      .filter(Boolean)
+      .join('\n\n')
+    if (!additionalContext) return undefined
+    const current = archive.getSessionGate(session)
+    if (!current.enabled || current.epoch !== gate.epoch) return undefined
+    return { hookSpecificOutput: { hookEventName: name, additionalContext } }
   }
 
   const marker = readMarker(path)
@@ -95,7 +114,7 @@ export function archiveHook(source, input) {
       epoch: marker.epoch,
       data: { trigger, compactionId: marker.token },
     })
-  } else if (nonBlank(input.last_assistant_message)) {
+  } else if (!marker.replySuppressed && nonBlank(input.last_assistant_message)) {
     archive.ingest(session, {
       type: 'assistant/message',
       source,

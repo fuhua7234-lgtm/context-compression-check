@@ -25,6 +25,14 @@ const assistant = (text) => ({ type: 'assistant/message', data: { role: 'assista
 const completion = (id) => ({ type: 'compaction/end', sourceEventId: id, data: { compactionId: id } })
 const read = (dir, name) => readFileSync(join(dir, name), 'utf8')
 const status = (root, id) => JSON.parse(ca(root, 'status', '--session', id, '--json'))
+function confirmCliEdit(root, args) {
+  const preview = JSON.parse(ca(root, ...args))
+  assert.equal(preview.pendingConfirmation, true)
+  assert.ok(preview.confirmation)
+  const result = JSON.parse(ca(root, ...args, '--confirm', preview.confirmation))
+  assert.equal(result.applied, true)
+  return result
+}
 const digest = (m, id) => m.textFor({ session: { id } }, { allowInitial: true })
 const at = (name) => join(base, name)
 const execute = promisify(execFile)
@@ -323,7 +331,13 @@ try {
     m.ingest(id, user('合成凭据测试 {"api_key":"DEMO_SENTINEL_CREDENTIAL_PRIVATE"}'))
     m.ingest(id, user('目标：核对跨平台存档并保留验收依据。'))
     for (let i = 1; i <= 5; i++) m.ingest(id, completion('summary-' + i))
-    m.ingest(id, user('必须保留最新约束 FRESH_REQUIREMENT_SENTINEL。'))
+    const fresh = '跨平台存档必须保留最新约束 FRESH_REQUIREMENT_SENTINEL 并核对验收依据。'
+    const recent = m.ingest(id, user(fresh))
+    if (!recent.recorded) {
+      const request = m.topicWritePendingFor(id)
+      assert.ok(request)
+      assert.equal(m.resolveTopicWrite(id, request.id, 'write', fresh).recorded, true)
+    }
     const folder = m.directory(id)
     assert.doesNotMatch(read(folder, 'journal.md'), /DEMO_SENTINEL_CREDENTIAL_PRIVATE/)
     assert.doesNotMatch(read(folder, 'profile.json'), /输出必须使用黄色标签/)
@@ -434,6 +448,101 @@ try {
       hooks('PostCompact')
       assert.equal(status(root, id).compressions, 1)
     }
+  })
+
+  await check('CLI and MCP · update a standing rule and locate exact evidence by session', async () => {
+    const root = at('rules-lifecycle')
+    const id = 'explicit-rules'
+    const userRule = '长期规则：正式答复至少 300 字。'
+    ca(root, 'on', '--session', id)
+    confirmCliEdit(root, ['rule-set', '--session', id, '--id', 'min-response', '--text', userRule])
+    const server = startMcp(root)
+    try {
+      await server.initialize()
+      const pre = await server.tool('rules', { session: id })
+      assert.deepEqual(pre.data, [{ id: 'min-response', text: userRule }])
+      assert.equal((await server.tool('rule_set', { id: 'min-response', text: 'Missing exact session' })).isError, true)
+      assert.equal((await server.tool('search', { query: 'Missing exact session' })).isError, true)
+      const newRule = { session: id, id: 'min-response', text: '以后正式答复至少 250 字。' }
+      const proposed = await server.tool('rule_set', newRule)
+      assert.equal(proposed.data.pendingConfirmation, true)
+      assert.deepEqual((await server.tool('rules', { session: id })).data, [{ id: 'min-response', text: userRule }])
+      const changed = await server.tool('rule_set', { ...newRule, confirmation: proposed.data.confirmation })
+      assert.equal(changed.data.applied, true)
+      assert.match(ca(root, 'digest', '--session', id).split('\\n').slice(0, 4).join(' '), /250/)
+      ca(root, 'ingest', '--session', id, '--text', 'VERIFIED_EVIDENCE_FOR_MCP')
+      const found = await server.tool('search', { session: id, query: 'VERIFIED_EVIDENCE_FOR_MCP', mode: 'exact' })
+      assert.equal(found.data.hits.length, 1)
+      const record = await server.tool('read', { session: id, seq: found.data.hits[0].seq })
+      assert.equal(record.data.record.text, 'VERIFIED_EVIDENCE_FOR_MCP')
+      assert.equal(record.data.record.evidence, 'original')
+      const earliest = await server.tool('search', { session: id, role: 'user', order: 'earliest', limit: 1 })
+      assert.equal(earliest.data.hits[0].seq, found.data.hits[0].seq)
+      assert.equal((await server.tool('search', { session: id, query: '  ' })).isError, true)
+      const firstFromCli = JSON.parse(ca(root, 'search', '--session', id, '--role', 'user', '--order', 'earliest', '--limit', '1'))
+      assert.equal(firstFromCli.hits[0].seq, found.data.hits[0].seq)
+      const viaCli = JSON.parse(ca(root, 'search', '--session', id, '--query', 'VERIFIED_EVIDENCE_FOR_MCP', '--mode', 'exact'))
+      assert.equal(viaCli.hits[0].seq, found.data.hits[0].seq)
+      assert.equal(JSON.parse(ca(root, 'read', '--session', id, '--seq', String(viaCli.hits[0].seq))).record.text, 'VERIFIED_EVIDENCE_FOR_MCP')
+      const drop = { session: id, id: 'min-response' }
+      const removal = await server.tool('rule_remove', drop)
+      assert.equal(removal.data.pendingConfirmation, true)
+      assert.equal((await server.tool('rules', { session: id })).data.length, 1)
+      const deleted = await server.tool('rule_remove', { ...drop, confirmation: removal.data.confirmation })
+      assert.equal(deleted.data.applied, true)
+      assert.deepEqual((await server.tool('rules', { session: id })).data, [])
+    } finally { await server.close() }
+  })
+
+  await check('Codex and Claude Code · current rules injected on prompt, precede compacted history', () => {
+    for (const [name, adapter] of [['codex', codexHook], ['claude', claude]]) {
+      const root = at(name + '-rules')
+      const id = 'host-rules-enabled'
+      ca(root, 'on', '--session', id)
+      ca(root, 'ingest', '--session', id, '--text', 'OLD_CHAT_HISTORY_FOR_SUMMARY')
+      confirmCliEdit(root, ['rule-set', '--session', id, '--id', 'min-length', '--text', '今后正式答复至少 300 字。'])
+      const hook = (event, extra = {}) => run(root, [adapter], JSON.stringify({ session_id: id, hook_event_name: event, ...extra }))
+      const prompt = JSON.parse(hook('UserPromptSubmit', { prompt: '继续当前任务', turn_id: 'T1' })).hookSpecificOutput
+      assert.equal(prompt.hookEventName, 'UserPromptSubmit')
+      assert.match(prompt.additionalContext, /至少 300 字/)
+      assert.doesNotMatch(prompt.additionalContext, /OLD_CHAT_HISTORY_FOR_SUMMARY/)
+      const resumed = JSON.parse(hook('SessionStart', { source: 'compact' })).hookSpecificOutput
+      assert.ok(resumed.additionalContext.startsWith(prompt.additionalContext))
+      assert.match(resumed.additionalContext, /OLD_CHAT_HISTORY_FOR_SUMMARY/)
+      ca(root, 'off', '--session', id)
+      assert.equal(hook('UserPromptSubmit', { prompt: '关闭后的输入不归档', turn_id: 'T2' }), '')
+    }
+  })
+
+  await check('CLI/MCP manual notes · previews cannot write, replace or delete until matching confirmation', async () => {
+    const root = at('manual-notes')
+    const id = 'explicit-note-actions'
+    ca(root, 'on', '--session', id)
+    const planArgs = ['note-set', '--session', id, '--id', 'release-note', '--text', '等负责人确认，保持内部。']
+    const plan = JSON.parse(ca(root, ...planArgs))
+    assert.equal(plan.pendingConfirmation, true)
+    assert.deepEqual(JSON.parse(ca(root, 'notes', '--session', id, '--json')), [])
+    const saved = JSON.parse(ca(root, ...planArgs, '--confirm', plan.confirmation))
+    assert.equal(saved.applied, true)
+    const folder = status(root, id).folder
+    assert.match(read(folder, 'notes.json'), /保持内部/)
+    const rpc = startMcp(root)
+    try {
+      await rpc.initialize()
+      ca(root, 'on', '--session', 'another-archive')
+      const wrongSession = await rpc.tool('note_set', { session: 'another-archive', id: 'release-note', text: '等负责人确认，保持内部。', confirmation: plan.confirmation })
+      assert.equal(wrongSession.isError, true)
+      assert.deepEqual((await rpc.tool('notes', { session: 'another-archive' })).data, [])
+      const drop = { session: id, id: 'release-note' }
+      const removal = await rpc.tool('note_remove', drop)
+      assert.equal(removal.data.pendingConfirmation, true)
+      assert.match(read(folder, 'notes.json'), /保持内部/)
+      confirmCliEdit(root, ['note-set', '--session', id, '--id', 'release-note', '--text', '当前等待新的验收凭据。'])
+      assert.equal((await rpc.tool('note_remove', { ...drop, confirmation: removal.data.confirmation })).isError, true)
+      const current = await rpc.tool('note_remove', drop)
+      assert.equal((await rpc.tool('note_remove', { ...drop, confirmation: current.data.confirmation })).data.applied, true)
+      assert.deepEqual(JSON.parse(read(folder, 'notes.json')), [])
+    } finally { await rpc.close() }
   })
 
   console.log(JSON.stringify({ ok: results.every((entry) => entry.ok), results }, null, 2))

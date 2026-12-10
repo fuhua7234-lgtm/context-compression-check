@@ -1,20 +1,35 @@
 #!/usr/bin/env node
 import { readFileSync } from 'node:fs'
 import { createManager } from '../lib/core.js'
-import { messageEvent, requireSession, simulation } from './operations.mjs'
+import { readEvidence, searchEvidence } from '../lib/evidence.js'
+import { applyTopicWrite, changeEntry, messageEvent, messageRoles, requireSession, simulation, usingCurrentEvidence } from './operations.mjs'
 
 const argv = process.argv.slice(2)
 const cmd = argv.shift() || 'help'
+const explicitSessionCommands = new Set([
+  'rules', 'rule-set', 'rule-remove', 'notes', 'note-set', 'note-remove', 'topic-write', 'search', 'read',
+])
 
 function opt(name, fallback) {
-  const index = argv.indexOf('--' + name)
+  const flag = '--' + name
+  const index = argv.findIndex((arg) => arg === flag || arg.startsWith(flag + '='))
   if (index < 0) return fallback
+  if (argv[index] !== flag) return argv[index].slice(flag.length + 1)
   const value = argv[index + 1]
   return value && !value.startsWith('--') ? value : true
 }
 
 function print(value) {
   process.stdout.write(typeof value === 'string' ? value + '\n' : JSON.stringify(value, null, 2) + '\n')
+}
+
+function integerOpt(name) {
+  const value = opt(name)
+  if (value === undefined) return undefined
+  if (typeof value !== 'string' || !/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))) {
+    throw new Error('--' + name + ' 需要非负整数。')
+  }
+  return Number(value)
 }
 
 function readEvents() {
@@ -37,19 +52,35 @@ function readEvents() {
 }
 
 const HELP = [
-  'context-archive 0.4.0 — 本地会话存档',
+  'context-archive 0.6.0 — 本地会话存档',
   '  ca status  --session ID [--json]',
   '  ca digest  --session ID',
+  '  ca rules  --session ID [--json]',
+  '  ca rule-set --session ID --id RULE_ID --text "..." [--confirm 确认码]',
+  '  ca rule-remove --session ID --id RULE_ID [--confirm 确认码]',
+  '  ca notes --session ID [--json]',
+  '  ca note-set --session ID --id NOTE_ID --text "..." [--confirm 确认码]',
+  '  ca note-remove --session ID --id NOTE_ID [--confirm 确认码]',
+  '  ca topic-write --session ID --request 请求ID --action write --text "用户原始内容"',
+  '  ca topic-write --session ID --request 请求ID --action skip',
+  '  ca search --session ID [--query "..."] [--role user|assistant|tool]',
+  '            [--mode exact|ranked] [--order earliest|latest|relevance]',
+  '            [--before-seq N] [--after-seq N] [--limit N]',
+  '            省略 --query 时按指定顺序浏览证据。',
+  '  ca read --session ID --seq N [--offset N] [--limit N]',
   '  ca ingest  --session ID --role user|assistant|tool --text "..."',
   '  ca ingest  --session ID --jsonl [events.jsonl]',
   '  ca compact --session ID [--summary "..."]  记录手工检查点',
   '  ca toggle|on|off --session ID',
-  '  ca drift   --session ID --action update|keep',
+  '  ca drift   --session ID --action update|keep   切换主要主题或保留当前主题',
   '  ca sessions',
   '  ca sim     [--n 1000]',
   '  ca mcp',
   '',
-  '会话 ID 可由 CA_SESSION_ID 显式配置。新会话默认关闭。',
+  '规则、备注、主题写入确认和证据命令需要 --session。其他会话命令也可用 CA_SESSION_ID 指定会话。',
+  '规则和备注变更先预览。用户确认前后内容后，再提供本次变更的确认码。',
+  '新会话默认关闭。',
+  '主题画像默认在宿主确认完成 5 次上下文压缩后生成。消息、会话和手工检查点不计入。',
   '存档根依次取 CA_HOME、DSH_HOME/context-archive、~/.context-archive。',
 ].join('\n')
 
@@ -62,22 +93,25 @@ async function main() {
     return print(report)
   }
 
-  if (cmd === '--version') return print('0.4.0')
+  if (cmd === '--version') return print('0.6.0')
 
   const m = createManager()
   if (cmd === 'sessions') return print(m.listSessions().join('\n'))
-  const session = requireSession(opt('session'))
+  const session = requireSession(opt('session', explicitSessionCommands.has(cmd) ? null : undefined))
   if (cmd === 'status') {
     const state = m.stateById(session)
+    const { topicWritePending } = state
     if (opt('json')) return print(state)
     return print([
       '存档状态：' + (state.enabled ? '开' : '关'),
       '会话：' + session,
-      '检测到的压缩：' + (state.compressions || 0) + ' 次',
+      '宿主确认完成的压缩：' + (state.compressions || 0) + ' 次',
       '手工检查点：' + (state.checkpoints || 0) + ' 次',
-      '主题：' + (state.topic || '尚未识别'),
+      '主题画像门槛：' + state.threshold + ' 次已确认压缩',
+      '主要主题：' + (state.topic || '尚未识别'),
       '摘要：' + (state.memoryChars || 0) + ' 字',
-      '偏移：' + (state.pending ? '需要确认' : '无'),
+      '新话题写入确认：' + (topicWritePending?.id || '无'),
+      '主要主题切换确认：' + (!topicWritePending && state.pending ? (state.pendingTopic || '近期讨论') : '无'),
       '目录：' + state.folder,
     ].join('\n'))
   }
@@ -86,14 +120,48 @@ async function main() {
     const digest = m.textFor({ session: { id: session } }, { allowInitial: true })
     return print(digest || (state.enabled ? '暂无可读取的存档摘要。' : '本会话存档已关闭。'))
   }
+  if (cmd === 'rules' || cmd === 'notes') {
+    const items = cmd === 'rules' ? m.rulesById(session) : m.notesById(session)
+    if (opt('json')) return print(items)
+    const label = cmd === 'rules' ? '规则' : '备注'
+    return print(items.length ? items.map(({ id, text }) => id + '\t' + text).join('\n') : '本会话没有已保存的' + label + '。')
+  }
+  if (['rule-set', 'rule-remove', 'note-set', 'note-remove'].includes(cmd)) {
+    const [collection, mode] = cmd.split('-')
+    return print(changeEntry(m, {
+      session, collection, mode, id: opt('id'), text: opt('text'), confirmation: opt('confirm'),
+    }))
+  }
+  if (cmd === 'topic-write') {
+    return print(applyTopicWrite(m, session, opt('request'), opt('action'), opt('text')))
+  }
+  if (cmd === 'search') {
+    const query = opt('query')
+    if (query !== undefined && (typeof query !== 'string' || !query.trim())) throw new Error('--query 需要非空文本。')
+    const role = opt('role')
+    if (role !== undefined && !messageRoles.includes(role)) throw new Error('--role 必须是 user、assistant 或 tool。')
+    return print(await usingCurrentEvidence(m, session, searchEvidence, {
+      query, role, order: opt('order'), mode: opt('mode'),
+      beforeSeq: integerOpt('before-seq'), afterSeq: integerOpt('after-seq'), limit: integerOpt('limit'),
+    }))
+  }
+  if (cmd === 'read') {
+    const seq = integerOpt('seq')
+    if (seq === undefined) throw new Error('缺少 --seq。')
+    return print(await usingCurrentEvidence(m, session, readEvidence, { seq, offset: integerOpt('offset'), limit: integerOpt('limit') }))
+  }
   if (cmd === 'ingest') {
     if (!m.isEnabled(session)) throw new Error('本会话存档已关闭，未写入。')
     const events = readEvents()
     const results = events.map((event) => m.ingest(session, event))
     const written = results.filter((result) => result.recorded).length
-    const failed = results.filter((result) => !result.accepted && result.reason !== 'duplicate')
-    if (opt('json')) print({ session, written, ignored: results.length - written, results })
-    else print('已写入 ' + written + ' 条，忽略 ' + (results.length - written) + ' 条。')
+    const failed = results.filter((result) => !result.accepted && !['duplicate', 'topic-write-pending'].includes(result.reason))
+    const topicWritePending = m.topicWritePendingFor(session)
+    if (opt('json')) print({ session, written, ignored: results.length - written, topicWritePending, results })
+    else {
+      print('已写入 ' + written + ' 条，未写入 ' + (results.length - written) + ' 条。')
+      if (topicWritePending) print('新话题写入待确认，请求 ID ' + topicWritePending.id + '。')
+    }
     if (failed.length) process.exitCode = 1
     return
   }
@@ -111,11 +179,13 @@ async function main() {
   if (cmd === 'drift') {
     const action = opt('action')
     if (!['update', 'keep'].includes(action)) throw new Error('--action 必须是 update 或 keep。')
-    if (!m.isEnabled(session)) throw new Error('本会话存档已关闭，未更新画像。')
-    if (!m.stateById(session).pending) throw new Error('当前没有待确认的主题偏移。')
+    const current = m.stateById(session)
+    if (!current.enabled) throw new Error('本会话存档已关闭，未更新画像。')
+    if (current.topicWritePending) throw new Error('请先处理新话题的写入确认。')
+    if (!current.pending) throw new Error('当前没有待确认的主题偏移。')
     const state = m.driftById(session, action)
-    if (!state || state.pending) throw new Error('主题偏移处理未完成。')
-    return print('偏移已处理。当前主题：' + (state.topic || '无'))
+    if (!state?.driftApplied) throw new Error('主题选择未生效。请先查看当前状态。')
+    return print((action === 'update' ? '已切换主要主题。' : '已保留当前主题。') + '主要主题：' + (state.topic || '无'))
   }
   throw new Error('未知命令：' + cmd)
 }

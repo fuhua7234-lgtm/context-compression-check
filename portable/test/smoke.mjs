@@ -581,6 +581,156 @@ try {
   })
 
 
+  await check('DSH · enforce saved format and free-form rules before releasing replies', async () => {
+    const root = at('guarded-replies')
+    const host = withRoot(root, attachDshGoMock)
+    const archive = createManager({ root })
+    const jsonChat = 'json-replies'
+    const semanticChat = 'classified-evidence'
+    const normalChat = 'no-hard-rules'
+    for (const id of [jsonChat, semanticChat, normalChat]) archive.setEnabled(id, true)
+    archive.setRuleById(jsonChat, 'output-json', '每次回复只输出合法 JSON。', undefined, true)
+    const evidenceRule = '给出验收结论时，必须分别说明用户确认的信息和未查证的信息。'
+    archive.setRuleById(semanticChat, 'evidence-status', evidenceRule, undefined, true)
+    host.ctx.llm = { stream: () => assert.fail('Use the response stream mock') }
+    assert.match(host.digest(jsonChat), /【DSH 硬性规则复核已开启】/)
+    assert.doesNotMatch(host.digest(normalChat), /【DSH 硬性规则复核已开启】/)
+
+    const chunksFor = (text) => [
+      { type: 'block-start', index: 0, blockType: 'text' },
+      { type: 'text-delta', index: 0, text },
+      { type: 'block-end', index: 0, block: { type: 'text', text } },
+    ]
+    const stop = { type: 'finish', reason: { kind: 'stop' } }
+    const streamOf = (chunks) => async function* () { yield* chunks }
+    const answer = (text) => streamOf([...chunksFor(text), stop])
+    const visible = (chunks) => chunks.filter(({ type }) => type === 'text-delta').map(({ text }) => text).join('')
+    const signal = new AbortController().signal
+    const request = (sessionId, text = '告诉我验收结论。') => ({
+      sessionId, model: 'demo', provider: 'test', signal, system: 'Original setup',
+      tools: [{ name: 'lookup' }], toolHistory: { lookup: {} }, stop: ['UNRELATED_STOP'],
+      messages: [
+        { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '工具启动已由我确认。' }] },
+        { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text }] },
+        { role: 'user', source: { kind: 'runtime-context-reminder' }, content: [{ type: 'text', text: '旧存档摘要' }] },
+      ],
+    })
+    async function collect(stream) {
+      const result = []
+      for await (const chunk of stream) result.push(chunk)
+      return result
+    }
+    const noAuxiliary = () => assert.fail('This reply should need no model review or repair')
+    const raw = '只是还没验收。'
+    const validJson = '{"status":"pending"}'
+    let deterministicRepairs = 0
+    const repairedJson = await collect(host.stream(request(jsonChat), answer(raw), (options) => {
+      deterministicRepairs += 1
+      assert.equal(options.purpose, 'context-archive-rule-repair')
+      assert.equal(options.tools, undefined)
+      assert.match(options.messages.at(-1).content[0].text, /输出合法 JSON/)
+      return answer(validJson)()
+    }))
+    assert.equal(visible(repairedJson), validJson)
+    assert.equal(deterministicRepairs, 1)
+    assert.equal(visible(await collect(host.stream(request(jsonChat), answer(validJson), noAuxiliary))), validJson)
+
+    for (const options of [
+      request(normalChat),
+      request(jsonChat, '确认'),
+      request(jsonChat, '给这个会话加一条硬性规则：不要使用某个词。'),
+      request(jsonChat, '这轮先不按硬性规则。'),
+      { ...request(jsonChat), purpose: 'session-title' },
+    ]) {
+      assert.equal(visible(await collect(host.stream(options, answer(raw), noAuxiliary))), raw)
+    }
+    const failedJson = await collect(host.stream(request(jsonChat), answer(raw), () => answer(raw)()))
+    assert.equal(visible(failedJson), '')
+    assert.equal(failedJson.at(-1).reason.failure.code, 'CONTEXT_ARCHIVE_HARD_RULES')
+    const divergent = streamOf([
+      { type: 'block-start', index: 0, blockType: 'text' },
+      { type: 'text-delta', index: 0, text: raw },
+      { type: 'block-end', index: 0, block: { type: 'text', text: validJson } },
+      stop,
+    ])
+    const mismatched = await collect(host.stream(request(jsonChat), divergent, () => divergent()))
+    assert.equal(visible(mismatched), '')
+    assert.equal(mismatched.at(-1).reason.kind, 'error')
+    const failingRepair = await collect(host.stream(request(jsonChat), answer(raw), () => {
+      throw new Error('Simulated provider failure')
+    }))
+    assert.equal(visible(failingRepair), '')
+    assert.equal(failingRepair.at(-1).reason.failure.code, 'CONTEXT_ARCHIVE_HARD_RULES')
+    for (const options of [
+      request(jsonChat, '列出三种角色认为存在硬性规则的场景，直接接着写剧情。'),
+      { ...request(jsonChat), messages: [] },
+    ]) {
+      const constrained = await collect(host.stream(options, answer(raw), () => answer(validJson)()))
+      assert.equal(visible(constrained), validJson)
+    }
+
+    const corrected = '用户已确认：工具启动成功。未查证：手机实机输出。'
+    const auxiliary = []
+    const output = await collect(host.stream(request(semanticChat), answer(raw), (options) => {
+      auxiliary.push(options.purpose)
+      assert.equal(options.tools, undefined)
+      assert.equal(options.toolHistory, undefined)
+      assert.equal(options.signal, signal)
+      if (options.purpose === 'context-archive-rule-repair') return answer(corrected)()
+      assert.equal(options.purpose, 'context-archive-rule-review')
+      assert.equal(options.sessionId, semanticChat)
+      assert.equal(options.provider, 'test')
+      assert.equal(options.model, 'demo')
+      assert.equal(options.messages.length, 1)
+      assert.match(options.system, /你是回复规则核对器/)
+      assert.equal(options.stop, undefined)
+      const review = JSON.parse(options.messages[0].content[0].text)
+      assert.equal(review.request, '告诉我验收结论。')
+      assert.deepEqual(review.history, [{ role: 'user', text: '工具启动已由我确认。' }])
+      assert.deepEqual(review.rules, [{ id: 'evidence-status', text: evidenceRule, hard: true }])
+      return answer(review.candidate === corrected ? '["pass"]' : '["fail"]')()
+    }))
+    assert.equal(visible(output), corrected)
+    assert.deepEqual(auxiliary, [
+      'context-archive-rule-review', 'context-archive-rule-repair', 'context-archive-rule-review',
+    ])
+
+    const unverified = await collect(host.stream(request(semanticChat), answer(raw), () => answer('["pass","pass"]')()))
+    assert.equal(visible(unverified), '')
+    assert.equal(unverified.at(-1).reason.kind, 'error')
+    const conditional = await collect(host.stream(request(semanticChat, '下午好'), answer(raw), () => answer('["skip"]')()))
+    assert.equal(visible(conditional), raw)
+    const changed = await collect(host.stream(request(semanticChat), answer(raw), () => {
+      archive.setRuleById(semanticChat, 'evidence-status', '按来源列出验收信息。')
+      return answer('["pass"]')()
+    }))
+    assert.equal(visible(changed), '')
+    assert.match(changed.at(-1).reason.failure.message, /状态已变化/)
+
+    const toolBlock = { type: 'block-end', index: 2, block: { type: 'tool-call', name: 'lookup' } }
+    const toolFinish = { type: 'finish', reason: { kind: 'tool-calls' }, replayState: { opaque: 'withheld' } }
+    const toolReply = await collect(host.stream(request(jsonChat), streamOf([
+      ...chunksFor(raw), { type: 'block-start', index: 2, blockType: 'tool-call' }, toolBlock,
+      ...chunksFor('工具步骤的中间文字'), toolFinish,
+    ]), noAuxiliary))
+    assert.equal(visible(toolReply), '')
+    assert.ok(toolReply.includes(toolBlock))
+    assert.deepEqual(toolReply.at(-1), { type: 'finish', reason: { kind: 'tool-calls' } })
+
+    const known = '目标：机械臂数据归档，保留录屏、轨迹、标注样本和验收。'
+    for (let i = 0; i < 5; i++) {
+      archive.ingest(jsonChat, user(known + '归档验收记录编号 ' + i + '。'))
+      archive.ingest(jsonChat, completion('hard-rule-compaction-' + i))
+    }
+    const newTopic = '计划去冰岛旅行，了解火山观景、雷克雅未克酒店、盐水蓝湖和渡轮。'
+    archive.ingest(jsonChat, user(newTopic))
+    assert.ok(archive.topicWritePendingFor(jsonChat)?.id)
+    assert.match(host.digest(jsonChat), /【DSH 硬性规则复核已开启】/)
+    const whilePending = await collect(host.stream(request(jsonChat, newTopic), answer(raw), () => answer(validJson)()))
+    assert.equal(visible(whilePending), validJson)
+  })
+
+
   await check('Codex · lifecycle hooks, deduplicated completion and re-enable boundary', () => {
     const root = at('codex')
     const id = 'codex-thread'
@@ -689,6 +839,107 @@ try {
       assert.equal(deleted.data.applied, true)
       assert.deepEqual((await server.tool('rules', { session: id })).data, [])
     } finally { await server.close() }
+  })
+
+  await check('CLI and MCP · confirm, verify and restore hard rules by session', async () => {
+    const root = at('hard-rules')
+    const id = 'hard-rule-session'
+    const other = 'other-hard-rule-session'
+    const manager = createManager({ root })
+    ca(root, 'on', '--session', id)
+    ca(root, 'on', '--session', other)
+    const rpc = startMcp(root)
+    const format = { session: id, id: 'output-format', text: '每次回复只输出合法 JSON。' }
+    const formatArgs = ['rule-set', '--session', id, '--id', format.id, '--text', format.text, '--hard']
+    const outcome = (report) => Object.fromEntries(report.results.map(({ id: ruleId, result }) => [ruleId, result]))
+    try {
+      await rpc.initialize()
+      const preview = JSON.parse(ca(root, ...formatArgs))
+      assert.equal(preview.pendingConfirmation, true)
+      assert.equal(preview.beforeHard, false)
+      assert.equal(preview.afterHard, true)
+      assert.deepEqual((await rpc.tool('rules', { session: id })).data, [])
+      assert.equal(existsSync(manager.directory(id)), false)
+      const wrongType = await rpc.tool('rule_set', { ...format, hard: false, confirmation: preview.confirmation })
+      assert.equal(wrongType.isError, true)
+      assert.equal(existsSync(manager.directory(id)), false)
+      const saved = await rpc.tool('rule_set', { ...format, hard: true, confirmation: preview.confirmation })
+      assert.equal(saved.data.applied, true)
+      assert.deepEqual(saved.data.items, [{ id: format.id, text: format.text, hard: true }])
+
+      const forbidden = '每次回复不得包含「保密」。'
+      confirmCliEdit(root, ['rule-set', '--session', id, '--id', 'forbidden-term', '--text', forbidden, '--hard'])
+      const style = { session: id, id: 'style', text: '用细腻克制的文风，人物塑造要有层次。', hard: true }
+      const stylePreview = await rpc.tool('rule_set', style)
+      assert.equal(stylePreview.data.pendingConfirmation, true)
+      const styleSave = await rpc.tool('rule_set', { ...style, confirmation: stylePreview.data.confirmation })
+      assert.equal(styleSave.data.applied, true)
+      confirmCliEdit(root, ['rule-set', '--session', other, '--id', format.id, '--text', format.text])
+
+      const folder = manager.directory(id)
+      const metaBefore = read(folder, 'meta.json')
+      const hiddenDraft = '不合格式的草稿'
+      const inspected = await rpc.tool('check_reply', { session: id, text: hiddenDraft })
+      assert.equal(inspected.isError, false)
+      assert.equal(inspected.data.session, id)
+      assert.deepEqual(outcome(inspected.data), { 'output-format': 'fail', 'forbidden-term': 'pass', style: 'review' })
+      const cliReport = JSON.parse(run(root, [cli, 'reply-check', '--session', id, '--stdin'], '{"状态":"保密"}'))
+      assert.equal(cliReport.session, id)
+      assert.deepEqual(outcome(cliReport), { 'output-format': 'pass', 'forbidden-term': 'fail', style: 'review' })
+      const safe = await rpc.tool('check_reply', { session: id, text: '{"状态":"完成"}' })
+      assert.deepEqual(outcome(safe.data), { 'output-format': 'pass', 'forbidden-term': 'pass', style: 'review' })
+      assert.deepEqual((await rpc.tool('check_reply', { session: other, text: hiddenDraft })).data, { session: other, results: [] })
+      assert.equal(read(folder, 'meta.json'), metaBefore)
+      assert.equal(existsSync(join(folder, 'records.jsonl')), false)
+
+      const host = withRoot(root, attachDshGoMock)
+      const remembered = '核心约束验收标记 HARD_RULE_COMPACTION_TEST'
+      host.event(id, { ...user(remembered), seq: 1 })
+      host.event(id, { ...completion('hard-rule-compaction'), seq: 2 })
+      const restarted = createManager({ root })
+      assert.equal(restarted.stateById(id).compressions, 1)
+      assert.ok(host.digest(id).startsWith(restarted.ruleContextFor(id)))
+      assert.match(host.digest(id), /\[output-format\]【硬性】/)
+      assert.match(host.digest(id), /HARD_RULE_COMPACTION_TEST/)
+      assert.equal(restarted.rulesById(id).every((rule) => rule.hard === true), true)
+      assert.doesNotMatch(restarted.ruleContextFor(other), /【硬性】/)
+
+      const edited = { ...format, text: format.text + '\n此要求适用于当前会话。' }
+      const editPreview = await rpc.tool('rule_set', edited)
+      assert.equal(editPreview.data.beforeHard, true)
+      assert.equal(editPreview.data.afterHard, true)
+      const editedRule = await rpc.tool('rule_set', { ...edited, confirmation: editPreview.data.confirmation })
+      assert.deepEqual(editedRule.data.items[0], { id: format.id, text: edited.text, hard: true })
+      const deleteArgs = { session: id, id: format.id }
+      const oldRemoval = await rpc.tool('rule_remove', deleteArgs)
+      assert.equal(oldRemoval.data.beforeHard, true)
+      const soften = { ...edited, hard: false }
+      const softenPreview = await rpc.tool('rule_set', soften)
+      assert.equal(softenPreview.data.beforeHard, true)
+      assert.equal(softenPreview.data.afterHard, false)
+      const softened = await rpc.tool('rule_set', { ...soften, confirmation: softenPreview.data.confirmation })
+      assert.deepEqual(softened.data.items[0], { id: format.id, text: edited.text })
+      assert.equal((await rpc.tool('rule_remove', { ...deleteArgs, confirmation: oldRemoval.data.confirmation })).isError, true)
+      assert.deepEqual(
+        outcome((await rpc.tool('check_reply', { session: id, text: hiddenDraft })).data),
+        { 'forbidden-term': 'pass', style: 'review' },
+      )
+      const removal = await rpc.tool('rule_remove', deleteArgs)
+      assert.equal((await rpc.tool('rule_remove', { ...deleteArgs, confirmation: removal.data.confirmation })).data.applied, true)
+      const recreate = { ...format, hard: true }
+      assert.equal((await rpc.tool('rule_set', { ...recreate, confirmation: preview.confirmation })).isError, true)
+      const freshPreview = await rpc.tool('rule_set', recreate)
+      host.event(id, { ...user('确认保存这条硬性规则。'), seq: 3 })
+      assert.equal((await rpc.tool('rule_set', { ...recreate, confirmation: freshPreview.data.confirmation })).data.applied, true)
+      const freshRemoval = await rpc.tool('rule_remove', deleteArgs)
+      assert.equal((await rpc.tool('rule_remove', { ...deleteArgs, confirmation: freshRemoval.data.confirmation })).data.applied, true)
+      const recreateAgain = await rpc.tool('rule_set', recreate)
+      assert.equal((await rpc.tool('rule_set', { ...recreate, confirmation: recreateAgain.data.confirmation })).data.applied, true)
+      assert.equal((await rpc.tool('rule_remove', { ...deleteArgs, confirmation: freshRemoval.data.confirmation })).isError, true)
+      ca(root, 'off', '--session', id)
+      assert.equal((await rpc.tool('check_reply', { session: id, text: hiddenDraft })).isError, true)
+      await assert.rejects(execute(node, [cli, 'reply-check', '--session', id, '--text', hiddenDraft], { env: envFor(root) }), /已关闭/)
+    } finally { await rpc.close() }
   })
 
   await check('Codex and Claude Code · current rules injected on prompt, precede compacted history', () => {

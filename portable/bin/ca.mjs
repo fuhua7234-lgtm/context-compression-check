@@ -2,13 +2,13 @@
 import { readFileSync } from 'node:fs'
 import { createManager } from '../lib/core.js'
 import { readEvidence, searchEvidence } from '../lib/evidence.js'
-import { applyTopicWrite, changeEntry, checkSessionProse, messageEvent, messageRoles, requireSession, simulation, usingCurrentEvidence } from './operations.mjs'
+import { applyTopicWrite, changeEntry, checkSessionProse, checkSessionReply, messageEvent, messageRoles, requireSession, simulation, usingCurrentEvidence } from './operations.mjs'
 
 const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
 const argv = process.argv.slice(2)
 const cmd = argv.shift() || 'help'
 const explicitSessionCommands = new Set([
-  'rules', 'rule-set', 'rule-remove', 'notes', 'note-set', 'note-remove', 'topic-write', 'prose-check', 'search', 'read',
+  'rules', 'rule-set', 'rule-remove', 'notes', 'note-set', 'note-remove', 'topic-write', 'prose-check', 'reply-check', 'search', 'read',
 ])
 
 function opt(name, fallback) {
@@ -57,8 +57,9 @@ const HELP = [
   '  ca status  --session ID [--json]',
   '  ca digest  --session ID',
   '  ca rules  --session ID [--json]',
-  '  ca rule-set --session ID --id RULE_ID --text "..." [--confirm 确认码]',
+  '  ca rule-set --session ID --id RULE_ID --text "..." [--hard|--soft] [--confirm 确认码]',
   '  ca rule-remove --session ID --id RULE_ID [--confirm 确认码]',
+  '  ca reply-check --session ID (--stdin 或 --text "候选回复")',
   '  ca prose-check --session ID (--stdin 或 --text "小说正文")',
   '  ca notes --session ID [--json]',
   '  ca note-set --session ID --id NOTE_ID --text "..." [--confirm 确认码]',
@@ -126,19 +127,25 @@ async function main() {
     const items = cmd === 'rules' ? m.rulesById(session) : m.notesById(session)
     if (opt('json')) return print(items)
     const label = cmd === 'rules' ? '规则' : '备注'
-    return print(items.length ? items.map(({ id, text }) => id + '\t' + text).join('\n') : '本会话没有已保存的' + label + '。')
+    return print(items.length ? items.map(({ id, text, hard }) => id + '\t' + (hard ? '【硬性】' : '') + text).join('\n') : '本会话没有已保存的' + label + '。')
   }
   if (['rule-set', 'rule-remove', 'note-set', 'note-remove'].includes(cmd)) {
     const [collection, mode] = cmd.split('-')
+    const hardFlag = opt('hard')
+    const softFlag = opt('soft')
+    if ((hardFlag !== undefined && hardFlag !== true) || (softFlag !== undefined && softFlag !== true) ||
+        (hardFlag && softFlag)) throw new Error('--hard 和 --soft 是互斥开关。')
+    const hard = hardFlag ? true : softFlag ? false : undefined
     return print(changeEntry(m, {
-      session, collection, mode, id: opt('id'), text: opt('text'), confirmation: opt('confirm'),
+      session, collection, mode, id: opt('id'), text: opt('text'), confirmation: opt('confirm'), hard,
     }))
   }
-  if (cmd === 'prose-check') {
+  if (cmd === 'prose-check' || cmd === 'reply-check') {
     const text = opt('text')
-    if (!argv.includes('--stdin') && typeof text === 'string') return print(checkSessionProse(m, session, text))
-    if (argv.includes('--stdin') && text === undefined) return print(checkSessionProse(m, session, readFileSync(0, 'utf8')))
-    throw new Error('请用 --stdin 或 --text 提供要校验的小说正文。')
+    const check = cmd === 'prose-check' ? checkSessionProse : checkSessionReply
+    if (!argv.includes('--stdin') && typeof text === 'string') return print(check(m, session, text))
+    if (argv.includes('--stdin') && text === undefined) return print(check(m, session, readFileSync(0, 'utf8')))
+    throw new Error('请用 --stdin 或 --text 提供要校验的文本。')
   }
 
   if (cmd === 'topic-write') {

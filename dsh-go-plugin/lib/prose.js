@@ -23,6 +23,10 @@ const URL = /(?:https?:\/\/|www\.)[^\s<>\[\]，。！？；：「」『』（）
 const NUMBER_ENTITY = /&#(x[0-9a-f]{1,6}|[0-9]{1,7});/giu
 const HAN = /\p{Unified_Ideograph}|\u3007|(?=\p{Script=Han})[\uF900-\uFAFF\u{2F800}-\u{2FA1F}]/gu
 
+export function countHanCharacters(text) {
+  return typeof text === 'string' ? (text.match(HAN) || []).length : 0
+}
+
 export function countHan(text) {
   if (typeof text !== 'string') return 0
   const lines = text.replace(HTML_COMMENT, '').replace(NON_PROSE_TAG, '').split(/\r\n?|\n/u)
@@ -49,7 +53,7 @@ export function countHan(text) {
       const value = /^x/i.test(code) ? Number.parseInt(code.slice(1), 16) : Number(code)
       return value <= 0x10ffff ? String.fromCodePoint(value) : entity
     })
-  return (body.match(HAN) || []).length
+  return countHanCharacters(body)
 }
 
 function validBound(value) {

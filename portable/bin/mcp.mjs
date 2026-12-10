@@ -4,7 +4,7 @@ import { readEvidence, searchEvidence } from '../lib/evidence.js'
 import { readFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 import {
-  applyTopicWrite, changeEntry, checkSessionProse, confirmationPattern, entryIdPattern, messageEvent, messageRoles,
+  applyTopicWrite, changeEntry, checkSessionProse, checkSessionReply, confirmationPattern, entryIdPattern, messageEvent, messageRoles,
   requireSession, simulation, usingCurrentEvidence,
 } from './operations.mjs'
 
@@ -20,7 +20,7 @@ const confirmation = {
 }
 const sequence = { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER }
 const explicitSessionTools = new Set([
-  'rules', 'rule_set', 'rule_remove', 'notes', 'note_set', 'note_remove', 'topic_write', 'check_prose', 'search', 'read',
+  'rules', 'rule_set', 'rule_remove', 'notes', 'note_set', 'note_remove', 'topic_write', 'check_prose', 'check_reply', 'search', 'read',
 ])
 const definitions = [
   tool('status', '查看会话状态、新话题写入审批、主要主题及切换确认。默认累计 5 次宿主确认完成的上下文压缩生成主题画像，手工检查点另计。', { session }),
@@ -28,10 +28,14 @@ const definitions = [
   tool('rules', '列出指定会话中明确保存的规则。', { session }),
   tool('rule_set', '预览新增或替换会话规则。展示前后内容并得到用户明确同意后，再提供该预览的 confirmation 提交。', {
     session, id: entryKey, text: entryText, confirmation,
+    hard: { type: 'boolean', description: '用户明确设为硬性规则时填 true，改回普通规则时填 false。省略沿用现有类型。' },
   }, ['id', 'text']),
   tool('rule_remove', '预览删除指定会话规则。展示前后内容并得到用户明确同意后，再提供该预览的 confirmation 提交。', {
     session, id: entryKey, confirmation,
   }, ['id']),
+  tool('check_reply', '按本会话已确认的硬性规则，只读检查候选回复。pass 和 fail 是程序核对结果，review 表示需要助手按规则复核。', {
+    session, text: { type: 'string', maxLength: 12000 },
+  }, ['text']),
   tool('check_prose', '只读验收即将发送的小说正文。按已确认的本会话字数规则计算汉字数并返回 pass。只传最终正文候选，失败时修改后再核对。', {
     session, text: { type: 'string', maxLength: 12000 },
   }, ['text']),
@@ -133,6 +137,8 @@ function execute(name, args) {
     }
     case 'context_archive_rules':
       return archive.rulesById(id)
+    case 'context_archive_check_reply':
+      return checkSessionReply(archive, id, args.text)
     case 'context_archive_check_prose':
       return checkSessionProse(archive, id, args.text)
     case 'context_archive_notes':
@@ -143,7 +149,7 @@ function execute(name, args) {
     case 'context_archive_note_remove': {
       const [collection, mode] = name.slice('context_archive_'.length).split('_')
       return changeEntry(archive, {
-        session: id, collection, mode, id: args.id, text: args.text, confirmation: args.confirmation,
+        session: id, collection, mode, id: args.id, text: args.text, confirmation: args.confirmation, hard: args.hard,
       })
     }
     case 'context_archive_topic_write':

@@ -108,6 +108,27 @@ function startMcp(root) {
   }
 }
 
+function compactRepairPayload(options) {
+  assert.equal(options.tools, undefined)
+  assert.equal(options.toolHistory, undefined)
+  assert.equal(options.stop, undefined)
+  assert.equal(typeof options.system, 'string')
+  assert.ok(options.system.length > 0)
+  assert.doesNotMatch(options.system, /Original setup|OLD_SYSTEM_DO_NOT_SEND/)
+  assert.ok(Number.isSafeInteger(options.maxTokens) && options.maxTokens > 0 && options.maxTokens <= 4096)
+  assert.equal(options.messages.length, 1)
+  const [message] = options.messages
+  assert.equal(message.role, 'user')
+  assert.equal(message.content.length, 1)
+  assert.equal(message.content[0].type, 'text')
+  const serialized = message.content[0].text
+  assert.ok(Buffer.byteLength(options.system) + Buffer.byteLength(serialized) <= 12 * 1024)
+  assert.doesNotMatch(serialized, /OLD_HISTORY_DO_NOT_SEND|OLD_SYSTEM_DO_NOT_SEND|Original setup/)
+  const payload = JSON.parse(serialized)
+  assert.deepEqual(Object.keys(payload).sort(), ['candidate', 'prose', 'request', 'rules'])
+  return payload
+}
+
 function withRoot(root, fn) {
   const old = process.env.CA_HOME
   process.env.CA_HOME = root
@@ -489,10 +510,16 @@ try {
     const other = 'fiction-without-length-rule'
     for (const sessionId of [id, compactStory, other]) m.setEnabled(sessionId, true)
     m.setRuleById(id, 'novel-word-count', '本会话每轮续写的小说正文写 300–500 个中文汉字。')
-    m.setRuleById(compactStory, 'novel-word-count', '本会话每轮续写的小说正文写 80–120 个中文汉字。')
-    host.ctx.llm = { stream: () => assert.fail('Repairs should use the stream mock') }
-    assert.match(host.digest(id), /【DSH 正文验字已开启】.*直接给出300–500 个汉字/)
-    assert.doesNotMatch(host.digest(id), /80–120/)
+    m.setRuleById(compactStory, 'novel-word-count', '本会话每轮续写的小说正文写 80–120 个中文汉字。', undefined, true)
+    const scopedLlm = { stream: () => assert.fail('Repairs should use the stream mock') }
+    host.ctx.get = (key) => key === 'llm' ? scopedLlm : host.ctx[key]
+    Object.defineProperty(host.ctx, 'llm', {
+      get() { throw new Error('Cordis service is available through get() in this scope') },
+    })
+    const nativeHint = host.digest(id)
+    assert.match(nativeHint, /【DSH 正文验字已开启】.*直接给出300–500 个汉字/)
+    assert.match(nativeHint, /400/)
+    assert.doesNotMatch(nativeHint, /80–120/)
     assert.match(host.digest(compactStory), /【DSH 正文验字已开启】.*直接给出80–120 个汉字/)
     assert.doesNotMatch(host.digest(compactStory), /300–500/)
     assert.doesNotMatch(host.digest(other), /【DSH 正文验字已开启】/)
@@ -500,12 +527,15 @@ try {
     const intro = '樵夫走到渡口，回过身来，向众人挥手。'
     const short = intro + '\n\n' + '江'.repeat(188 - (intro.match(/\p{Script=Han}/gu) ?? []).length) + '。'
     const repaired = '云'.repeat(350)
-    const response = (text) => async function* () {
+    const originalUsage = { inputTokens: 51_000, outputTokens: 241, cacheReadTokens: 100_000, cacheWriteTokens: 0 }
+    const repairUsage = { inputTokens: 401, outputTokens: 504, cacheReadTokens: 0, cacheWriteTokens: 0 }
+    const response = (text, usage) => async function* () {
       yield { type: 'block-start', index: 0, blockType: 'reasoning' }
       yield { type: 'block-end', index: 0, block: { type: 'reasoning', text: '先思考，草稿字数不能算。' } }
       yield { type: 'block-start', index: 1, blockType: 'text' }
       yield { type: 'text-delta', index: 1, text }
       yield { type: 'block-end', index: 1, block: { type: 'text', text } }
+      if (usage) yield { type: 'usage', usage }
       yield { type: 'finish', reason: { kind: 'stop' } }
     }
     const visible = (chunks) => chunks.filter((chunk) => chunk.type === 'text-delta').map((chunk) => chunk.text).join('')
@@ -522,26 +552,52 @@ try {
       for await (const chunk of stream) output.push(chunk)
       return output
     }
+    const prompt = '拜拜 我们还会再见的'
+    const oldUser = userMessage('OLD_HISTORY_DO_NOT_SEND' + '文'.repeat(150_000))
+    const longRequest = request(prompt)
+    longRequest.messages.unshift(oldUser)
+    longRequest.maxTokens = 16_384
+    longRequest.system = 'OLD_SYSTEM_DO_NOT_SEND'
+    longRequest.tools = [{ name: 'lookup' }]
+    longRequest.toolHistory = { lookup: {} }
+    longRequest.stop = ['UNRELATED_STOP']
     let repairs = 0
     const repair = (options) => {
       repairs += 1
       assert.equal(options.sessionId, id)
       assert.equal(options.purpose, 'context-archive-prose-repair')
-      assert.match(options.messages.at(-1).content[0].text, /188.*300–500/)
-      return response(repaired)()
+      const payload = compactRepairPayload(options)
+      assert.equal(payload.request, prompt)
+      assert.equal(payload.candidate, short)
+      assert.deepEqual(payload.rules, [])
+      const { hanCount, min, max, target } = payload.prose
+      assert.deepEqual({ hanCount, min, max, target }, { hanCount: 188, min: 300, max: 500, target: 400 })
+      return response(repaired, repairUsage)()
     }
-    const output = await collect(host.stream(request('拜拜 我们还会再见的'), response(short), repair))
+    const output = await collect(host.stream(longRequest, response(short, originalUsage), repair))
     assert.equal(visible(output), repaired)
+    assert.deepEqual(output.filter((chunk) => chunk.type === 'usage'), [{ type: 'usage', usage: originalUsage }])
     assert.equal(repairs, 1)
     assert.equal(output.at(-1).reason.kind, 'stop')
 
-    const alreadyEnough = await collect(host.stream(request('继续写下一段'), response(repaired), repair))
+    const alreadyEnough = await collect(host.stream(request('继续写下一段'), response(repaired),
+      () => assert.fail('A passing first draft must not make a second model request')))
     assert.equal(visible(alreadyEnough), repaired)
     assert.equal(repairs, 1)
     const failed = await collect(host.stream(request('继续写下一段'), response(short), () => response(short)()))
     assert.equal(visible(failed), '')
     assert.equal(failed.at(-1).reason.kind, 'error')
     assert.equal(failed.at(-1).reason.failure.code, 'CONTEXT_ARCHIVE_PROSE_LENGTH')
+
+    let oversizedRepairs = 0
+    const oversized = '云'.repeat(4_200)
+    const overBudget = await collect(host.stream(request('继续写下一段'), response(oversized), () => {
+      oversizedRepairs += 1
+      return response(repaired)()
+    }))
+    assert.equal(oversizedRepairs, 0)
+    assert.equal(visible(overBudget), '')
+    assert.match(overBudget.at(-1).reason.failure.message, /输入预算/)
 
     const atUpperBound = '云'.repeat(500)
     const upperBoundOutput = await collect(host.stream(request('继续写下一段'), response(atUpperBound), repair))
@@ -555,7 +611,12 @@ try {
       compactRepairs += 1
       assert.equal(options.sessionId, compactStory)
       assert.equal(options.purpose, 'context-archive-prose-repair')
-      assert.match(options.messages.at(-1).content[0].text, /188.*80–120/)
+      const payload = compactRepairPayload(options)
+      assert.equal(payload.request, '继续写下一段')
+      assert.equal(payload.candidate, short)
+      assert.deepEqual(payload.rules, [])
+      const { hanCount, min, max, target } = payload.prose
+      assert.deepEqual({ hanCount, min, max, target }, { hanCount: 188, min: 80, max: 120, target: 100 })
       return response(compactProse)()
     }
     const compactOutput = await collect(host.stream(compactRequest, response(short), compactRepair))
@@ -575,9 +636,23 @@ try {
       const passThrough = await collect(host.stream(options, response(short), repair))
       assert.equal(visible(passThrough), short)
     }
+    const known = '目标：机械臂数据归档，保留录屏、轨迹、标注样本和验收。'
+    for (let i = 0; i < 5; i++) {
+      m.ingest(id, user(known + '归档验收记录编号 ' + i + '。'))
+      m.ingest(id, completion('legacy-fiction-compaction-' + i))
+    }
+    m.ingest(id, user('计划去冰岛旅行，了解火山观景、雷克雅未克酒店、盐水蓝湖和渡轮。'))
+    const pending = m.topicWritePendingFor(id)
+    assert.ok(pending?.id)
+    assert.match(host.digest(id), /新话题写入待确认/)
+    assert.match(host.digest(id), /【DSH 正文验字已开启】.*直接给出300–500 个汉字/)
+    const pendingOutput = await collect(host.stream(longRequest, response(short), repair))
+    assert.equal(visible(pendingOutput), repaired)
+    assert.deepEqual(m.topicWritePendingFor(id), pending)
+    assert.equal(repairs, 2)
     m.setEnabled(id, false)
     assert.equal(visible(await collect(host.stream(request('继续写下一段'), response(short), repair))), short)
-    assert.equal(repairs, 1)
+    assert.equal(repairs, 2)
   })
 
 
@@ -627,8 +702,11 @@ try {
     const repairedJson = await collect(host.stream(request(jsonChat), answer(raw), (options) => {
       deterministicRepairs += 1
       assert.equal(options.purpose, 'context-archive-rule-repair')
-      assert.equal(options.tools, undefined)
-      assert.match(options.messages.at(-1).content[0].text, /输出合法 JSON/)
+      const payload = compactRepairPayload(options)
+      assert.equal(payload.request, '告诉我验收结论。')
+      assert.equal(payload.candidate, raw)
+      assert.equal(payload.prose, null)
+      assert.deepEqual(payload.rules, [{ id: 'output-json', text: '每次回复只输出合法 JSON。', hard: true }])
       return answer(validJson)()
     }))
     assert.equal(visible(repairedJson), validJson)
@@ -661,6 +739,19 @@ try {
     }))
     assert.equal(visible(failingRepair), '')
     assert.equal(failingRepair.at(-1).reason.failure.code, 'CONTEXT_ARCHIVE_HARD_RULES')
+    const rateLimited = { type: 'finish', reason: { kind: 'error', failure: {
+      code: 'RATE_LIMIT', message: 'Retryable provider limit', status: 429, providerRetryAfterMs: 500,
+    } } }
+    let rateLimitedRepairs = 0
+    const rateLimitedRepair = await collect(host.stream(request(jsonChat), answer(raw), () => {
+      rateLimitedRepairs += 1
+      return streamOf([rateLimited])()
+    }))
+    assert.equal(rateLimitedRepairs, 1)
+    assert.equal(visible(rateLimitedRepair), '')
+    assert.equal(rateLimitedRepair.at(-1).reason.failure.code, 'CONTEXT_ARCHIVE_HARD_RULES')
+    assert.equal(rateLimitedRepair.at(-1).reason.failure.providerRetryAfterMs, undefined)
+    assert.deepEqual(await collect(host.stream(request(jsonChat), streamOf([rateLimited]), noAuxiliary)), [rateLimited])
     for (const options of [
       request(jsonChat, '列出三种角色认为存在硬性规则的场景，直接接着写剧情。'),
       { ...request(jsonChat), messages: [] },
@@ -676,7 +767,14 @@ try {
       assert.equal(options.tools, undefined)
       assert.equal(options.toolHistory, undefined)
       assert.equal(options.signal, signal)
-      if (options.purpose === 'context-archive-rule-repair') return answer(corrected)()
+      if (options.purpose === 'context-archive-rule-repair') {
+        const payload = compactRepairPayload(options)
+        assert.equal(payload.request, '告诉我验收结论。')
+        assert.equal(payload.candidate, raw)
+        assert.equal(payload.prose, null)
+        assert.deepEqual(payload.rules, [{ id: 'evidence-status', text: evidenceRule, hard: true }])
+        return answer(corrected)()
+      }
       assert.equal(options.purpose, 'context-archive-rule-review')
       assert.equal(options.sessionId, semanticChat)
       assert.equal(options.provider, 'test')

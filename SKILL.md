@@ -2,12 +2,12 @@
 name: context-compression-check
 license: MIT
 description: >-
-  Verify context compaction, recover traceable details, and manage confirmed rules for the current chat. Use for earlier wording, current decisions, pending topic changes, or saving and applying the user's hard constraints to later replies. 用于核对压缩、找回原话，以及在当前会话保存、修改和执行用户确认的硬性规则。
+  Verify context compaction, recover traceable details, or manage confirmed rules when asked. The installed DSH plugin handles ordinary replies and fiction continuations. 用于核对压缩、找回原话或管理会话规则。DSH 日常回复与续写的例行检查由插件处理。
 ---
 
 # 对话续航 · Context Continuity
 
-从当前会话已知内容、宿主记录和本地归档核对用户真正要找的细节。用户要求继续任务时，围绕当前目标恢复所需信息。
+从当前会话已知内容、宿主记录和本地归档核对用户真正要找的细节。当前任务确实缺少必要上下文时，按需从归档找回。
 
 ## 先确定要找什么
 
@@ -24,8 +24,8 @@ description: >-
 ## 保存和执行本会话的硬性规则
 
 - 用户提出「给本会话加条硬性规则」或明确要求以后必须遵循某项约束时，按 [硬性规则流程](references/hard-rules.md) 预览原文、适用范围及变更，等待另一次明确确认再保存。助手负责选择或复用规则 ID。只有当前会话已开启归档时才写规则。用户只确认保存时，简短报告结果。
-- 发出回复前，按当前任务核对适用的已确认硬性规则。用本地工具检查可确定的约束，并自行复核其余约束。支持硬性规则自动复核的 DSH 会话由宿主核对最终文本。当前用户只为本轮指定例外时，按本轮要求作答，后续沿用已保存规则。
-- 续写小说时，包括已有小说情节的会话里说「继续」，可继续使用已确认的 `novel-word-count`。按 [小说正文校验](references/verified-fiction.md) 使用本会话选定的汉字数范围。未设规则的会话按当前请求写作。
+- 已安装对话续航的 DSH 中，普通回复和续写直接按当轮请求及已知规则作答，例行检查交给宿主。即使没有看到校验提示，也无需为了自查而读取参考文件、运行命令或调用 CLI/MCP。用户明确要求管理规则或诊断时，按需使用工具。其他宿主在本次生成中自查，有明确的本地核验请求时再使用校验工具。
+- 有小说情节的会话里说「继续」时，直接从上一幕写起。按已确认的 `novel-word-count` 或本轮要求写，只发正文。有上下限时，首稿尽量写在区间中部。阅读 [小说正文校验](references/verified-fiction.md) 只用于设置规则或明确的诊断、验稿请求。本轮例外按当前请求执行，后续沿用已保存规则。
 
 ## 处理待确认的主题偏移
 
